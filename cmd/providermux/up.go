@@ -56,7 +56,11 @@ type daemon struct {
 	prime func(ctx context.Context) (string, error)
 	// burn records the node carrying traffic as spent. nil means burn decisions
 	// are not persisted.
-	burn    func(ctx context.Context, reason string) error
+	burn func(ctx context.Context, reason string) error
+	// fail records the node carrying traffic as dead after a transport error.
+	fail func(ctx context.Context, reason string) error
+	// proxy reports the live rotation strategy.
+	proxy   func() bool
 	handler http.Handler
 }
 
@@ -175,6 +179,7 @@ func build(cfg *config.Config) (*daemon, error) {
 		rot, err := egress.NewRotator(egress.RotatorConfig{
 			Controller: cfg.Rotation.Controller,
 			Group:      cfg.Rotation.Group,
+			Mode:       cfg.Rotation.Mode,
 			Secret:     cfg.Rotation.Secret,
 			ProbeURL:   cfg.Rotation.ProbeURL,
 			ProbeCount: cfg.Rotation.ProbeCount,
@@ -203,6 +208,14 @@ func build(cfg *config.Config) (*daemon, error) {
 			d.closeIdle()
 			return nil
 		}
+		d.fail = func(ctx context.Context, reason string) error {
+			if _, err := rot.FailCurrent(ctx, reason); err != nil {
+				return err
+			}
+			d.closeIdle()
+			return nil
+		}
+		d.proxy = func() bool { return rot.Mode() == egress.ModeProxy }
 		d.exit = &egress.Exit{Rotator: rot}
 		if cfg.Refresh.Enabled() {
 			// The panel and the refresh share one list: the panel edits it and the
@@ -219,6 +232,7 @@ func build(cfg *config.Config) (*daemon, error) {
 				Out:     cfg.Refresh.Out,
 				Check:   cfg.Refresh.Check,
 				Rotator: rot,
+				Ledger:  ledger,
 				Log:     d.log,
 			})
 			if err != nil {
@@ -302,6 +316,8 @@ func (d *daemon) buildHandler() http.Handler {
 		Retry:  gateway.RetryPolicy{Attempts: d.cfg.Retry.Attempts, Delay: d.cfg.Retry.Delay},
 		Rotate: d.rotate,
 		Burn:   d.burn,
+		Fail:   d.fail,
+		Proxy:  d.proxy,
 	}
 	gw.AllRoutes(root)
 

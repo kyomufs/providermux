@@ -32,6 +32,8 @@ type ExitState struct {
 	Interval string `json:"interval,omitempty"`
 	// Error — why the controller could not be read, when it could not.
 	Error string `json:"error,omitempty"`
+	// Mode — proxy hops automatically; direct keeps the operator's choice.
+	Mode string `json:"mode"`
 	// Ping — how liveness is measured.
 	Ping PingState `json:"ping"`
 	// Burned — how many nodes are spent, for the header summary.
@@ -89,12 +91,14 @@ type ExitControl interface {
 	Ping() egress.Ping
 	// SetPing changes it on the live daemon.
 	SetPing(egress.Ping)
+	// Mode reports the live rotation strategy.
+	Mode() string
+	// SetMode changes it on the live daemon.
+	SetMode(string) error
 	// NodeStates returns the ledger.
 	NodeStates() map[string]egress.NodeRecord
 	// Burn marks a node as spent.
 	Burn(name, reason string) error
-	// ResetNodes clears measurements and burn decisions.
-	ResetNodes(names []string) error
 	// Select makes the group's choice the named node.
 	Select(ctx context.Context, name string) error
 	// Group is the selector the controller moves.
@@ -144,7 +148,7 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), exitBudget)
 	defer cancel()
 
-	state := ExitState{Group: h.Exit.Group(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping())}
+	state := ExitState{Group: h.Exit.Group(), Mode: h.Exit.Mode(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping())}
 	if every := h.Exit.Interval(); every > 0 {
 		state.Interval = every.String()
 	}
@@ -185,6 +189,42 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 		state.Nodes = append(state.Nodes, node)
 	}
 	writeJSON(w, http.StatusOK, state)
+}
+
+// handleExitMode reports or changes the rotation strategy.
+func (h *Handler) handleExitMode(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"mode": h.Exit.Mode()})
+	case http.MethodPut, http.MethodPost:
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := decodeBody(r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if req.Mode != egress.ModeProxy && req.Mode != egress.ModeDirect {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode must be proxy or direct"})
+			return
+		}
+		if err := h.Exit.SetMode(req.Mode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := h.persistMode(req.Mode); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		h.info("exit: mode set to %s", req.Mode)
+		writeJSON(w, http.StatusOK, map[string]any{"mode": req.Mode})
+	default:
+		methodNotAllowed(w, "exit/mode")
+	}
 }
 
 // handleExitProbe measures one node, or every node when no name is given.
@@ -451,44 +491,6 @@ func (h *Handler) handleExitBurn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"name": req.Name, "state": egress.NodeBurned})
 }
 
-// handleExitReset clears measurements and burn decisions.
-func (h *Handler) handleExitReset(w http.ResponseWriter, r *http.Request) {
-	if h.Exit == nil {
-		notConfigured(w, "egress rotation")
-		return
-	}
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w, "exit")
-		return
-	}
-	var req struct {
-		Name  string   `json:"name"`
-		Names []string `json:"names"`
-		All   bool     `json:"all"`
-	}
-	if err := decodeBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	names := req.Names
-	if req.Name != "" {
-		names = []string{req.Name}
-	}
-	if !req.All && len(names) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name, names or all is required"})
-		return
-	}
-	if req.All {
-		names = nil
-	}
-	if err := h.Exit.ResetNodes(names); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	h.info("exit: reset %d node record(s)", len(names))
-	writeJSON(w, http.StatusOK, map[string]any{"reset": len(names), "all": req.All})
-}
-
 // persistPing writes the probe settings into the config file without touching
 // the live-only fields the panel does not own.
 func (h *Handler) persistPing(p egress.Ping) error {
@@ -518,6 +520,42 @@ func (h *Handler) persistPing(p egress.Ping) error {
 		return err
 	}
 	out = append(out, '\n')
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		return fmt.Errorf("config: writing %s: %w", path, err)
+	}
+	return nil
+}
+
+// persistMode writes the strategy into the config file.
+func (h *Handler) persistMode(mode string) error {
+	if h.Config == nil {
+		return nil
+	}
+	h.Config.Update(func() { h.Config.Rotation.Mode = mode })
+	if h.Config.Paths.ConfigFile == "" {
+		return nil
+	}
+	path := h.Config.Paths.ConfigFile
+	doc := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err == nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("config: decoding %s: %w", path, err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	rotation, _ := doc["rotation"].(map[string]any)
+	if rotation == nil {
+		rotation = map[string]any{}
+	}
+	rotation["mode"] = mode
+	doc["rotation"] = rotation
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, byte(10))
 	if err := os.WriteFile(path, out, 0o600); err != nil {
 		return fmt.Errorf("config: writing %s: %w", path, err)
 	}

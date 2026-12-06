@@ -656,3 +656,25 @@ func parseTime(t *testing.T, s string) time.Time {
 	}
 	return at
 }
+
+// TestProviderIsCountedPerDay — the panel's provider column has to come from
+// somewhere. The gateway knows the provider id at the call site; the state keeps
+// it beside the model and the address.
+func TestProviderIsCountedPerDay(t *testing.T) {
+	s, _ := openTemp(t)
+	s.RecordSuccess(Outcome{Provider: "opencode", Model: "free", Key: "k"})
+	s.RecordRefusal(Outcome{Provider: "opencode", Model: "free", Key: "k"})
+	s.RecordSuccess(Outcome{Provider: "antigravity", Model: "gemini", Key: "k"})
+
+	day := s.Snapshot().Days[0]
+	byProvider := map[string]ProviderSnapshot{}
+	for _, p := range day.ByProvider {
+		byProvider[p.Provider] = p
+	}
+	if got := byProvider["opencode"]; got.OK != 1 || got.Refused != 1 {
+		t.Fatalf("opencode = %+v, want ok=1 refused=1", got)
+	}
+	if got := byProvider["antigravity"]; got.OK != 1 {
+		t.Fatalf("antigravity = %+v, want ok=1", got)
+	}
+}

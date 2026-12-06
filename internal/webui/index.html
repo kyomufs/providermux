@@ -1117,6 +1117,116 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     transition-duration: .01ms !important;
   }
 }
+
+/* ---- network: one toolbar, one table, one settings drawer -------------- */
+.net-summary, .stat-cards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--s3);
+  margin-bottom: var(--s4);
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.stat b { font: 600 18px/1.2 var(--mono); letter-spacing: -.02em; }
+.stat span { color: var(--muted); font-size: var(--fs-meta); }
+.stat b.ok, .ok { color: var(--readout); }
+.stat b.err, .err { color: var(--danger); }
+.stat b.warn, .warn { color: var(--warn); }
+.stat.wide { grid-column: span 1; }
+.stat b.mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-toolbar {
+  display: flex;
+  align-items: end;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+.net-search { flex: 1 1 220px; min-width: 160px; }
+.net-toolbar .field.compact { margin: 0; }
+.net-toolbar .btn { margin-bottom: 1px; }
+.exit-country { white-space: nowrap; color: var(--ink-2); }
+.flag { font-size: 15px; line-height: 1; }
+.exit-table tr.now td { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); }
+.exit-table tr.burned td { opacity: .62; }
+.exit-table tr.burned .exit-name button { text-decoration: line-through; }
+.node-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--line-2); flex: none;
+}
+.node-dot.ok { background: var(--readout); }
+.node-dot.err { background: var(--danger); }
+.node-dot.idle { background: var(--warn); }
+.exit-delay.fast { color: var(--readout); }
+.danger-text { color: var(--danger) !important; }
+.net-drawer {
+  position: fixed;
+  z-index: 40;
+  top: 0; right: 0; bottom: 0;
+  width: min(560px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 50px rgb(0 0 0 / .22);
+  transform: translateX(102%);
+  visibility: hidden;
+  transition: transform .22s ease, visibility .22s;
+}
+.net-drawer.open { transform: none; visibility: visible; }
+.net-drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--s4) var(--s5);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.net-drawer-head h2 { margin: 0; font-size: var(--fs-dialog); }
+.net-drawer-body { overflow: auto; padding: var(--s4) var(--s5) 48px; }
+.net-section { padding: var(--s4) 0; border-bottom: 1px solid var(--line); }
+.net-section:last-child { border-bottom: 0; }
+.net-section h3 { margin: 0 0 var(--s3); font-size: var(--fs-lead); }
+.net-section h3 .hint { font-weight: 400; }
+.seg { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.seg .btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.stats-table tbody tr { cursor: pointer; }
+.stats-table tbody tr:hover td { background: var(--panel-2); }
+.stats-table tbody tr.selected td { background: var(--accent-soft); }
+.stat-detail {
+  margin-top: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: var(--s4);
+}
+.stat-detail-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.stat-detail-head h3 { margin: 0; font-family: var(--mono); }
+.stat-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s4);
+  margin-top: var(--s3);
+}
+.stat-detail-grid h4 { margin: 0 0 var(--s2); color: var(--muted); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .06em; }
+@media (max-width: 900px) {
+  .net-summary, .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat.wide { grid-column: span 2; }
+  .stat-detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .net-summary, .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .net-drawer { width: 100vw; }
+  .net-drawer-body { padding: var(--s4); }
+  .exit-country { display: none; }
+}
 </style>
 </head>
 <body>
@@ -1137,6 +1247,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     <a class="rail-item" href="#/models" data-route="models"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-view_list"/></svg>Модели</a>
     <a class="rail-item" href="#/providers" data-route="providers"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-dns"/></svg>Провайдеры</a>
     <a class="rail-item" href="#/network" data-route="network"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-public"/></svg>Сеть</a>
+    <a class="rail-item" href="#/stats" data-route="stats"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-gauge"/></svg>Статистика</a>
     <a class="rail-item" href="#/settings" data-route="settings"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-tune"/></svg>Параметры</a>
   </nav>
   <div class="appbar-spacer"></div>
@@ -1174,6 +1285,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
   <a class="bottom-item" href="#/providers" data-route="providers"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-dns"/></svg>Провайдеры</a>
   <a class="bottom-item" href="#/models" data-route="models"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-view_list"/></svg>Модели</a>
   <a class="bottom-item" href="#/network" data-route="network"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-public"/></svg>Сеть</a>
+  <a class="bottom-item" href="#/stats" data-route="stats"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-gauge"/></svg>Статистика</a>
   <a class="bottom-item" href="#/settings" data-route="settings"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-tune"/></svg>Параметры</a>
 </nav>
 
@@ -1219,7 +1331,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
   const POLL_MS = 5000;
   const LS_POLL = "pmux_poll_ms";
   const POLL_CHOICES = [[0, "выключено"], [2000, "2 с"], [5000, "5 с"], [10000, "10 с"], [30000, "30 с"], [60000, "1 мин"]];
-  const ROUTES = ["overview", "providers", "models", "network", "settings"];
+  const ROUTES = ["overview", "providers", "models", "network", "stats", "settings"];
   const THEMES = ["auto", "light", "dark"];
   const THEME_ICON = { auto: "i-auto", light: "i-sun", dark: "i-moon" };
 
@@ -1265,6 +1377,10 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     renderedRoute: "",
     pollMs: POLL_MS,
     modelQuery: "",
+    nodeQuery: "",
+    nodeSort: "delay",
+    netSettings: false,
+    statsDay: "",
     providerFilter: "all",
     failing: false,
     polledAt: 0,
@@ -1411,6 +1527,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     providers: ["status", "options", "stats", "keys"],
     models: ["models", "status"],
     network: ["exit", "subs", "status"],
+    stats: ["stats", "status"],
     settings: ["options", "status"],
   };
 
@@ -1469,8 +1586,13 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       state.providerFilter,
       state.keys && JSON.stringify(state.keys.providers),
       state.quota && JSON.stringify(state.quota.accounts),
-      state.exit && JSON.stringify([state.exit.group, state.exit.now, state.exit.home,
+      state.exit && JSON.stringify([state.exit.group, state.exit.mode, state.exit.now, state.exit.home,
         state.exit.nodes, state.exit.interval, state.exit.refresh, state.exit.error]),
+      state.nodeQuery,
+      state.nodeSort,
+      state.netSettings,
+      state.statsDay,
+      state.stats && state.stats.days && state.stats.days.length,
       state.probes && JSON.stringify(state.probes),
       state.subs && JSON.stringify([state.subs.store, state.subs.dedupe, state.subs.items]),
       state.subDraft && JSON.stringify(state.subDraft),
@@ -2191,127 +2313,138 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
 
   function nodeState(node) {
     const probe = state.probes && state.probes[node.name];
-    if (node.burned || (node.state === "burned")) return ["err", "сгорел"];
-    if (probe && probe.measured !== false) {
-      return probe.error ? ["err", "не отвечает"] : ["ok", "жив"];
-    }
-    if (node.state === "failed") return ["err", "не отвечает"];
+    if (node.burned || node.state === "burned") return ["err", "сгорел"];
+    if (probe && probe.measured !== false) return probe.error ? ["err", "мёртв"] : ["ok", "жив"];
+    if (node.state === "failed") return ["err", "мёртв"];
     if (node.state === "ok" || node.delay_ms > 0) return ["ok", "жив"];
     return ["idle", "не измерен"];
   }
 
   function nodeDelay(node) {
     const probe = state.probes && state.probes[node.name];
-    if (probe && probe.measured !== false && !probe.error) return probe.delay + " мс";
-    if (node.delay_ms > 0) return node.delay_ms + " мс";
-    return "—";
+    if (probe && probe.measured !== false && !probe.error) return probe.delay;
+    if (node.delay_ms > 0) return node.delay_ms;
+    return 0;
+  }
+
+  // The builder names nodes as "<flag> <country>, <city> #N". Country is a
+  // display property, not a second source of truth: it is derived from the
+  // name the controller already holds, so a rebuilt list needs no migration.
+  const FLAG_RE = /([\u{1F1E6}-\u{1F1FF}]{2})/u;
+  function countryOf(node) {
+    const name = node.name || "";
+    const m = name.match(FLAG_RE);
+    const head = name.split(",")[0].replace(FLAG_RE, "").trim();
+    return { flag: m ? m[1] : "", name: head || name };
+  }
+
+  function sortedNodes(nodes) {
+    const sort = state.nodeSort || "delay";
+    const q = (state.nodeQuery || "").trim().toLowerCase();
+    const shown = q ? nodes.filter((n) =>
+      n.name.toLowerCase().includes(q) ||
+      countryOf(n).name.toLowerCase().includes(q) ||
+      (n.sources || []).join(" ").toLowerCase().includes(q)) : nodes.slice();
+    return shown.sort((a, b) => {
+      if (sort === "country") {
+        return countryOf(a).name.localeCompare(countryOf(b).name, "ru") ||
+          a.name.localeCompare(b.name, "ru");
+      }
+      if (sort === "name") return a.name.localeCompare(b.name, "ru");
+      if (sort === "state") {
+        const rank = (n) => n.burned || n.state === "burned" ? 2 : n.state === "failed" ? 1 : 0;
+        return rank(a) - rank(b) || (nodeDelay(a) || 1e9) - (nodeDelay(b) || 1e9);
+      }
+      const da = nodeDelay(a) || 1e9;
+      const db = nodeDelay(b) || 1e9;
+      return da - db || a.name.localeCompare(b.name, "ru");
+    });
   }
 
   function exitRow(node, index) {
     const [kind, label] = nodeState(node);
     const source = (node.sources && node.sources.length) ? node.sources.join(" · ") : "—";
+    const country = countryOf(node);
     const busy = state.busy.has("exit") ? " disabled" : "";
+    const delay = nodeDelay(node);
     const actions = [];
     if (!node.now && !node.burned) {
       actions.push('<button class="btn btn--text btn--sm" type="button" data-act="exit-select" data-name="' + esc(node.name) + '"' + busy + '>выбрать</button>');
     }
     actions.push('<button class="btn btn--text btn--sm" type="button" data-act="exit-probe" data-name="' + esc(node.name) + '"' + busy + '>пинг</button>');
-    actions.push(node.burned
-      ? '<button class="btn btn--text btn--sm" type="button" data-act="exit-reset" data-name="' + esc(node.name) + '"' + busy + '>вернуть</button>'
-      : '<button class="btn btn--text btn--sm" type="button" data-act="exit-burn" data-name="' + esc(node.name) + '"' + busy + '>сжечь</button>');
+    if (!node.burned) {
+      actions.push('<button class="btn btn--text btn--sm danger-text" type="button" data-act="exit-burn" data-name="' + esc(node.name) + '"' + busy + '>сжечь</button>');
+    }
     return '<tr class="' + (node.now ? "now " : "") + (node.burned ? "burned" : "") + '">' +
       '<td class="exit-ord num">' + (index + 1) + "</td>" +
+      '<td class="exit-country"><span class="flag">' + esc(country.flag) + "</span> " + esc(country.name) + "</td>" +
       '<td><div class="exit-name"><span class="node-dot ' + kind + '"></span>' +
         '<button type="button" data-act="exit-select" data-name="' + esc(node.name) + '"' + (node.now || node.burned ? " disabled" : "") +
-        ' title="' + esc(node.name) + '">' + esc(node.name) + "</button></div></td>" +
+        ' title="' + esc(node.name) + '">' + esc(node.name) + "</button>" +
+        (node.now ? '<span class="pill pill--ok">сейчас</span>' : "") + "</div></td>" +
       '<td><div class="exit-source" title="' + esc(source) + '">' + esc(source) + "</div></td>" +
-      '<td class="num"><span class="exit-delay">' + esc(nodeDelay(node)) + "</span></td>" +
+      '<td class="num"><span class="exit-delay' + (delay && delay < 300 ? " fast" : "") + '">' + (delay ? delay + " мс" : "—") + "</span></td>" +
       '<td><span class="exit-state ' + kind + '">' + label + "</span></td>" +
       '<td><div class="exit-actions">' + actions.join("") + "</div></td></tr>";
   }
 
-  function networkPing() {
+  function networkTable() {
     const e = state.exit;
-    const p = (e && e.ping) || {};
-    const open = uiOpen("network:ping");
+    if (!e) return '<div class="hint">Загрузка…</div>';
+    if (e.error) {
+      return '<div class="notice danger"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-alert"/></svg>' +
+        "<div><b>Контроллер не отвечает</b><div>" + esc(e.error) + "</div></div></div>";
+    }
+    const all = e.nodes || [];
+    const shown = sortedNodes(all);
+    const live = all.filter((n) => !n.burned && n.state !== "failed").length;
+    const burned = all.filter((n) => n.burned).length;
+    const failed = all.filter((n) => n.state === "failed").length;
+    const rows = shown.map((node, i) => exitRow(node, i)).join("") ||
+      '<tr><td colspan="7" class="hint">Ничего не найдено.</td></tr>';
+    const sorts = [["delay", "по задержке"], ["country", "по стране"], ["name", "по имени"], ["state", "по состоянию"]]
+      .map(([v, l]) => '<option value="' + v + '"' + (state.nodeSort === v ? " selected" : "") + ">" + l + "</option>").join("");
+    return '<div class="net-summary">' +
+        '<div class="stat"><b>' + fmt(all.length) + '</b><span>всего</span></div>' +
+        '<div class="stat"><b class="ok">' + fmt(live) + '</b><span>живых</span></div>' +
+        '<div class="stat"><b class="err">' + fmt(burned) + '</b><span>сгоревших</span></div>' +
+        '<div class="stat"><b class="warn">' + fmt(failed) + '</b><span>мёртвых</span></div>' +
+        '<div class="stat wide"><b class="mono">' + esc(e.now || "—") + '</b><span>текущий выход</span></div>' +
+      "</div>" +
+      '<div class="net-toolbar">' +
+        '<div class="search net-search"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>' +
+          '<input class="input" id="node-search" type="search" placeholder="Узел, страна, подписка" autocomplete="off" value="' + esc(state.nodeQuery || "") + '"></div>' +
+        '<label class="field compact"><span class="label">Сортировка</span><select class="select" id="node-sort">' + sorts + "</select></label>" +
+        '<button class="btn btn--outlined btn--sm" type="button" data-act="exit-probe"' + (state.busy.has("exit") ? " disabled" : "") + ">Проверить все</button>" +
+        '<button class="btn btn--text btn--sm" type="button" data-act="net-settings">Настройки</button>' +
+      "</div>" +
+      '<div class="table-wrap exit-scroll mt3"><table class="exit-table"><thead><tr>' +
+        '<th class="num">№</th><th>Страна</th><th>Узел</th><th>Подписка</th><th class="num">Задержка</th><th>Состояние</th><th></th>' +
+      "</tr></thead><tbody>" + rows + "</tbody></table></div>" +
+      '<p class="hint mt3">В proxy трафик идёт на самый быстрый живой узел. Сгоревший или мёртвый узел пропускается, пока список не пересобран.</p>';
+  }
+
+  function networkPing() {
+    const p = (state.exit && state.exit.ping) || {};
     const mode = p.mode || "http-get";
     const options = [
-      ["tcp", "TCP — подключение к серверу узла"],
+      ["tcp", "TCP — подключение к узлу"],
       ["http-get", "HTTP GET — запрос через узел"],
       ["http-post", "HTTP POST — запрос через узел"],
     ].map(([value, label]) => '<option value="' + value + '"' + (mode === value ? " selected" : "") + ">" + esc(label) + "</option>").join("");
-    return '<details class="disc" data-open-key="network:ping"' + (open ? " open" : "") + ">" +
-      "<summary>" + chevron() + '<span class="disc-title">Проверка узлов</span>' +
-        '<span class="disc-head-meta"><span class="hint">' + esc(mode) + " · " + esc(p.timeout || "—") + "</span></span></summary>" +
-      '<div class="disc-body"><form class="stack" id="exit-ping">' +
-        '<div class="row"><label class="field field-grow"><span class="label">Метод</span>' +
-          '<select class="select" id="ping-mode" name="mode">' + options + "</select></label>" +
-          '<label class="field field-grow"><span class="label">URL проверки</span>' +
-          '<input class="input" id="ping-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(p.url || "") + '" placeholder="https://cp.cloudflare.com/cdn-cgi/trace"></label>' +
-          '<label class="field"><span class="label">Таймаут</span>' +
-          '<input class="input" id="ping-timeout" name="timeout" autocomplete="off" spellcheck="false" value="' + esc(p.timeout || "4s") + '" placeholder="4s"></label></div>' +
-        '<div class="row"><label class="field field-grow"><span class="label">Listener проверки</span>' +
-          '<input class="input" id="ping-proxy" name="proxy" autocomplete="off" spellcheck="false" value="' + esc(p.proxy || "") + '" placeholder="http://127.0.0.1:17891"></label>' +
-          '<label class="field field-grow"><span class="label">Группа проверки</span>' +
-          '<input class="input" id="ping-group" name="group" autocomplete="off" spellcheck="false" value="' + esc(p.group || "probe") + '"></label></div>' +
-        '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") + ">Сохранить</button>" +
-          '<span class="hint">HTTP-режимы идут через отдельный listener probe, чтобы проверка не переключала рабочий выход. Без listener используется delay-эндпоинт контроллера (HEAD).</span></div>' +
-      "</form></div></details>";
-  }
-
-  function networkNow() {
-    const e = state.exit;
-    const open = uiOpen("network:now", true);
-    const meta = e && !e.error ? e.group + " · " + nodeCount((e.nodes || []).length) + (e.burned ? " · сгорело " + e.burned : "") : "нет данных";
-    let body;
-
-    if (!e) {
-      body = '<div class="hint">Загрузка…</div>';
-    } else if (e.error) {
-      body = '<div class="notice danger"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-error"/></svg>' +
-        "<div><b>Контроллер не отвечает</b><div>" + esc(e.error) + "</div></div></div>";
-    } else {
-      const q = (state.nodeQuery || "").trim().toLowerCase();
-      const all = e.nodes || [];
-      const shown = q ? all.filter((n) => n.name.toLowerCase().includes(q) || (n.sources || []).join(" ").toLowerCase().includes(q)) : all;
-      const burned = all.filter((n) => n.burned).map((n) => n.name);
-      const rows = shown.map((node, i) => exitRow(node, all.indexOf(node))).join("") ||
-        '<tr><td colspan="6" class="hint">Ничего не найдено.</td></tr>';
-      body = '<div class="kv"><div class="kv-k">Сейчас</div><div class="kv-v mono">' + esc(e.now || "—") + "</div></div>" +
-        '<div class="kv"><div class="kv-k">Дом</div><div class="kv-v mono">' + esc(e.home || "—") + "</div></div>" +
-        '<div class="exit-toolbar mt4"><button class="btn btn--outlined btn--sm" type="button" data-act="exit-probe"' +
-        (state.busy.has("exit") ? " disabled" : "") + ">Проверить все</button>" +
-        (burned.length ? '<button class="btn btn--text btn--sm" type="button" data-act="exit-reset" data-all="1"' + (state.busy.has("exit") ? " disabled" : "") + ">Вернуть сгоревшие (" + burned.length + ")</button>" : "") +
-        '<span class="hint">Порядок — как в селекторе: ротация идёт сверху вниз и пропускает сгоревшие.</span></div>' +
-        '<div class="search mt4"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>' +
-        '<input class="input" id="node-search" type="search" placeholder="Фильтр по узлу или подписке" autocomplete="off" value="' + esc(state.nodeQuery || "") + '"></div>' +
-        '<div class="row tight"><span class="hint">' + (q ? fmt(shown.length) + " из " + fmt(all.length) : nodeCount(all.length)) + "</span></div>" +
-        '<div class="table-wrap exit-scroll mt4"><table class="exit-table"><thead><tr>' +
-          '<th class="num">№</th><th>Узел</th><th>Подписка</th><th class="num">Задержка</th><th>Состояние</th><th></th>' +
-        "</tr></thead><tbody>" + rows + "</tbody></table></div>";
-    }
-
-    return '<details class="disc" id="exit-card" data-open-key="network:now"' + (open ? " open" : "") + ">" +
-      "<summary>" + chevron() + '<span class="disc-title">Выходы</span>' +
-        '<span class="disc-head-meta"><span class="hint">' + esc(meta) + "</span></span></summary>" +
-      '<div class="disc-body">' + body + "</div></details>";
-  }
-
-  function networkServer() {
-    const s = state.status || {};
-    if (s.mode !== "server") return "";
-    const url = s.client_url || "";
-    const body = (url
-      ? '<div class="kv"><div class="kv-k">URL для клиента</div><div class="kv-v mono">' + esc(url) + "</div></div>"
-      : '<div class="notice warn"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-info"/></svg><div><b>public_url не задан</b>' +
-        "<div>Клиент не узнает адрес из панели. Добавьте <span class=\"mono\">public_url</span> в конфиг демона.</div></div></div>") +
-      '<div class="kv"><div class="kv-k">Токен</div><div class="kv-v">' + (s.token_required ? "обязателен" : "не задан — сервер не поднимется") + "</div></div>" +
-      '<p class="hint mt3">В настройках плагина providermux-dsh укажите <b>Base URL</b> = ' + esc(url || "URL выше") +
-      " и тот же <b>Token</b>, что в конфиге демона. Плагин ходит на <span class=\"mono\">/v1/models</span> и <span class=\"mono\">/v1/chat/completions</span>.</p>";
-    return '<details class="disc" data-open-key="network:server">' +
-      "<summary>" + chevron() + '<span class="disc-title">Подключение клиента</span>' +
-        '<span class="disc-head-meta"><span class="hint">server</span></span></summary>' +
-      '<div class="disc-body">' + body + "</div></details>";
+    return '<section class="net-section"><h3>Проверка узлов</h3><form class="stack" id="exit-ping">' +
+      '<div class="row"><label class="field field-grow"><span class="label">Метод</span>' +
+        '<select class="select" id="ping-mode" name="mode">' + options + "</select></label>" +
+        '<label class="field field-grow"><span class="label">URL проверки</span>' +
+        '<input class="input" id="ping-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(p.url || "") + '" placeholder="https://cp.cloudflare.com/cdn-cgi/trace"></label>' +
+        '<label class="field"><span class="label">Таймаут</span>' +
+        '<input class="input" id="ping-timeout" name="timeout" autocomplete="off" spellcheck="false" value="' + esc(p.timeout || "4s") + '" placeholder="4s"></label></div>' +
+      '<div class="row"><label class="field field-grow"><span class="label">Listener проверки</span>' +
+        '<input class="input" id="ping-proxy" name="proxy" autocomplete="off" spellcheck="false" value="' + esc(p.proxy || "") + '" placeholder="http://127.0.0.1:17891"></label>' +
+        '<label class="field field-grow"><span class="label">Группа проверки</span>' +
+        '<input class="input" id="ping-group" name="group" autocomplete="off" spellcheck="false" value="' + esc(p.group || "probe") + '"></label></div>' +
+      '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") + ">Сохранить</button>" +
+        '<span class="hint">HTTP-режимы идут через отдельный listener probe.</span></div></form></section>';
   }
 
   // The list the exit is built from. The gateway owns the store; this only
@@ -2324,18 +2457,14 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
 
   function networkSubs() {
     const subs = state.subs;
-    const open = uiOpen("network:subs");
     const unsupported = subs && subs.unsupported;
     const items = (subs && subs.items) || [];
-    const meta = unsupported ? "не настроено" : fmt(items.length) + " " + plural(items.length, "адрес", "адреса", "адресов");
     let body;
-
     if (!subs) {
       body = '<div class="hint">Загрузка списка…</div>';
     } else if (unsupported) {
       body = '<div class="notice"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-info"/></svg>' +
-        "<div><b>Списка подписок в этой сборке нет</b><div>egress_refresh.subscriptions не задан, поэтому список узлов собирается другим способом. " +
-        "Секция останется пустой, пока конфигурация демона её не включит.</div></div></div>";
+        "<div><b>Списка подписок в этой сборке нет</b><div>egress_refresh.subscriptions не задан.</div></div></div>";
     } else {
       const draft = state.subDraft || { mode: "add", id: "", url: "", ua: "", insecure: false, headers: "" };
       const busy = state.busy.has("subs");
@@ -2343,104 +2472,142 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
         ? items.map((item) =>
           '<div class="sub-row"><div class="sub-main"><b>' + esc(item.id) + '</b><span class="mono">' + esc(item.url) + "</span>" +
           (item.ua ? '<span class="hint">UA: ' + esc(item.ua) + "</span>" : "") +
-          (item.insecure ? '<span class="hint">TLS: сертификат не проверяется</span>' : "") +
-          (Object.keys(item.headers || {}).length
-            ? '<span class="hint">Заголовки: ' + esc(Object.keys(item.headers).join(", ")) + "</span>"
-            : "") + "</div>" +
+          (item.insecure ? '<span class="hint">TLS: без проверки</span>' : "") + "</div>" +
           '<div class="row"><button class="btn btn--text btn--sm" type="button" data-act="sub-edit" data-id="' + esc(item.id) + '"' +
           (busy ? " disabled" : "") + ">Правка</button>" +
           '<button class="btn btn--text btn--sm" type="button" data-act="sub-del" data-id="' + esc(item.id) + '"' +
           (busy ? " disabled" : "") + ">Удалить</button></div></div>").join("")
-        : '<div class="hint">Список пуст: добавьте адрес подписки, иначе сборке нечего читать.</div>';
-
+        : '<div class="hint">Список пуст: добавьте адрес подписки.</div>';
       const modeOptions = SUB_DEDUPE.map(([value, label]) =>
         '<option value="' + value + '"' + (subs.dedupe === value ? " selected" : "") + ">" + esc(label) + "</option>").join("");
-
       body = rows +
         '<form class="stack mt4" id="sub-form">' +
           '<div class="row">' +
-            '<label class="field field-grow"><span class="label">Имя</span>' +
-              '<input class="input" id="sub-id" name="id" autocomplete="off" spellcheck="false" value="' + esc(draft.id) + '"' +
-              (draft.mode === "edit" ? " readonly" : "") + ' placeholder="main"></label>' +
-            '<label class="field field-grow"><span class="label">Адрес</span>' +
-              '<input class="input" id="sub-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(draft.url) + '" placeholder="https://…"></label>' +
-            '<label class="field field-grow"><span class="label">User-Agent</span>' +
-              '<input class="input" id="sub-ua" name="ua" autocomplete="off" spellcheck="false" value="' + esc(draft.ua) + '" placeholder="clash-verge/2.0"></label>' +
+            '<label class="field field-grow"><span class="label">Имя</span><input class="input" id="sub-id" name="id" autocomplete="off" spellcheck="false" value="' + esc(draft.id) + '"' + (draft.mode === "edit" ? " readonly" : "") + ' placeholder="main"></label>' +
+            '<label class="field field-grow"><span class="label">Адрес</span><input class="input" id="sub-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(draft.url) + '" placeholder="https://…"></label>' +
+            '<label class="field field-grow"><span class="label">User-Agent</span><input class="input" id="sub-ua" name="ua" autocomplete="off" spellcheck="false" value="' + esc(draft.ua) + '" placeholder="clash-verge/2.0"></label>' +
           "</div>" +
-          '<div class="row">' +
-            '<label class="field field-grow"><span class="label">Заголовки <span class="hint">по одному в строке</span></span>' +
-              '<textarea class="textarea" id="sub-headers" name="headers" rows="2" spellcheck="false" placeholder="x-hwid: go-asusfx506hc">' +
-              esc(draft.headers) + "</textarea></label>" +
-            '<div class="field"><span class="label">TLS</span>' +
-              '<label class="check"><input type="checkbox" id="sub-insecure" name="insecure"' +
-              (draft.insecure ? " checked" : "") + "><span>Не проверять сертификат</span></label></div>" +
-          "</div>" +
-          '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (busy ? " disabled" : "") + ">" +
-            (draft.mode === "edit" ? "Сохранить" : "Добавить") + "</button>" +
-            (draft.mode === "edit"
-              ? '<button class="btn btn--text btn--sm" type="button" data-act="sub-new">Отмена</button>'
-              : "") +
-            '<span class="hint">Имя можно не задавать: оно берётся из адреса.</span></div>' +
-        "</form>" +
-        '<div class="row mt4"><label class="field field-grow"><span class="label">Дубли</span>' +
-          '<select class="select" id="sub-dedupe"' + (busy ? " disabled" : "") + ">" + modeOptions + "</select></label>" +
-          '<span class="hint">Одна подписка часто отдаёт много записей на один сервер: 298 записей — это 32 адреса. ' +
-          "<b>none</b> оставит все.</span></div>" +
-        (subs.store ? '<p class="hint mt3">Список лежит в <span class="mono">' + esc(subs.store) +
-          "</span>. Сборщик получает копию при каждом обновлении.</p>" : "");
+          '<div class="row"><label class="field field-grow"><span class="label">Заголовки <span class="hint">по одному в строке</span></span>' +
+            '<textarea class="textarea" id="sub-headers" name="headers" rows="2" spellcheck="false" placeholder="x-hwid: go-asusfx506hc">' + esc(draft.headers) + "</textarea></label>" +
+            '<div class="field"><span class="label">TLS</span><label class="check"><input type="checkbox" id="sub-insecure" name="insecure"' + (draft.insecure ? " checked" : "") + "><span>Не проверять сертификат</span></label></div></div>" +
+          '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (busy ? " disabled" : "") + ">" + (draft.mode === "edit" ? "Сохранить" : "Добавить") + "</button>" +
+            (draft.mode === "edit" ? '<button class="btn btn--text btn--sm" type="button" data-act="sub-new">Отмена</button>' : "") + "</div></form>" +
+        '<div class="row mt4"><label class="field field-grow"><span class="label">Дубли</span><select class="select" id="sub-dedupe"' + (busy ? " disabled" : "") + ">" + modeOptions + "</select></label></div>" +
+        (subs.store ? '<p class="hint mt3">Список: <span class="mono">' + esc(subs.store) + "</span></p>" : "");
     }
-
-    return '<details class="disc" data-open-key="network:subs"' + (open ? " open" : "") + ">" +
-      "<summary>" + chevron() + '<span class="disc-title">Подписки</span>' +
-        '<span class="disc-head-meta"><span class="hint">' + meta + "</span></span></summary>" +
-      '<div class="disc-body">' + body + "</div></details>";
+    return '<section class="net-section"><h3>Подписки <span class="hint">' +
+      (unsupported ? "не настроено" : fmt(items.length) + " " + plural(items.length, "адрес", "адреса", "адресов")) +
+      "</span></h3>" + body + "</section>";
   }
 
   function networkRefresh() {
     const e = state.exit;
     const r = (e && e.refresh) || {};
-    const open = uiOpen("network:refresh");
     const running = Boolean(r.running);
-    // An unrun refresh carries the zero time, which reads as a real date.
-    const finished = r.finished && !r.finished.startsWith("0001-01-01")
-      ? r.finished.slice(0, 16).replace("T", " ") : "";
-    const stateText = running ? "идёт сборка списка…"
-      : r.error ? "прошлая сборка не удалась"
-      : finished ? "список собран " + esc(finished)
-      : "сборка ещё не запускалась";
+    const finished = r.finished && !r.finished.startsWith("0001-01-01") ? r.finished.slice(0, 16).replace("T", " ") : "";
+    const stateText = running ? "идёт сборка…" : r.error ? "прошлая сборка не удалась" : finished ? "собран " + finished : "ещё не запускалась";
+    return '<section class="net-section"><h3>Обновление списка</h3>' +
+      '<div class="kv"><div class="kv-k">Состояние</div><div class="kv-v">' + esc(stateText) + "</div></div>" +
+      '<div class="kv"><div class="kv-k">Узлов</div><div class="kv-v">' + (r.nodes ? esc(r.nodes) : "—") + "</div></div>" +
+      (r.error ? '<div class="hint mt2">' + esc(r.error) + "</div>" : "") +
+      '<form class="row mt4" id="exit-schedule">' +
+        '<label class="field field-grow"><span class="label">Интервал</span><input class="input" id="exit-interval" name="interval" autocomplete="off" spellcheck="false" value="' + esc(intervalField(e && e.interval)) + '" placeholder="24h, 6h, 0s"></label>' +
+        '<button class="btn btn--tonal btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") + ">Сохранить</button>" +
+        '<button class="btn btn--filled btn--sm" type="button" data-act="exit-refresh"' + (running || state.busy.has("exit") ? " disabled" : "") + ">Собрать сейчас</button></form>" +
+      '<p class="hint mt3">0s выключает авто-обновление. Пересборка — единственное действие, которое снимает метки «сгорел» и «мёртв».</p></section>';
+  }
 
-    const rows = [
-      ["Подписки", stateText],
-      ["Узлов в списке", r.nodes ? esc(r.nodes) : "—"],
-      ["Авто-обновление", e && e.interval ? esc(prettyDuration(e.interval)) : "выключено"],
-    ].map(([k, v]) => '<div class="kv"><div class="kv-k">' + k + '</div><div class="kv-v">' + v + "</div></div>").join("");
+  function networkServer() {
+    const s = state.status || {};
+    if (s.mode !== "server") return "";
+    const url = s.client_url || "";
+    return '<section class="net-section"><h3>Подключение клиента</h3>' +
+      (url ? '<div class="kv"><div class="kv-k">Base URL</div><div class="kv-v mono">' + esc(url) + "</div></div>"
+        : '<div class="notice warn"><div><b>public_url не задан</b><div>Клиент не узнает адрес из панели.</div></div></div>') +
+      '<div class="kv"><div class="kv-k">Токен</div><div class="kv-v">' + (s.token_required ? "обязателен" : "не задан") + "</div></div>" +
+      '<p class="hint mt3">В настройках плагина providermux-dsh укажите Base URL = ' + esc(url || "URL выше") + " и тот же Token.</p></section>";
+  }
 
-    return '<details class="disc" data-open-key="network:refresh"' + (open ? " open" : "") + ">" +
-      "<summary>" + chevron() + '<span class="disc-title">Обновление списка</span>' +
-        '<span class="disc-head-meta"><span class="hint">' +
-        (e && e.interval ? esc(prettyDuration(e.interval)) : "вручную") + "</span></span></summary>" +
-      '<div class="disc-body">' + rows +
-        (r.error ? '<div class="hint mt3">' + esc(r.error) + "</div>" : "") +
-        '<form class="row mt4" id="exit-schedule">' +
-          '<label class="field field-grow"><span class="label">Интервал авто-обновления</span>' +
-            '<input class="input" id="exit-interval" name="interval" autocomplete="off" spellcheck="false" value="' +
-            esc(intervalField(e && e.interval)) + '" placeholder="24h, 6h, 0s — выключить"></label>' +
-          '<button class="btn btn--tonal btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") +
-          ">Сохранить</button>" +
-          '<button class="btn btn--filled btn--sm" type="button" data-act="exit-refresh"' +
-          (running || state.busy.has("exit") ? " disabled" : "") + ">Собрать сейчас</button>" +
-        "</form>" +
-        '<p class="hint mt3">0s выключает авто-обновление, ручная сборка работает всегда.</p>' +
-      "</div></details>";
+  function networkDrawer() {
+    const mode = (state.exit && state.exit.mode) || "proxy";
+    return '<aside class="net-drawer' + (state.netSettings ? " open" : "") + '" id="net-settings" aria-hidden="' + (state.netSettings ? "false" : "true") + '">' +
+      '<div class="net-drawer-head"><h2>Настройки сети</h2><button class="btn btn--text btn--sm" type="button" data-act="net-settings">Закрыть</button></div>' +
+      '<div class="net-drawer-body">' +
+        '<section class="net-section"><h3>Режим выхода</h3><div class="seg" role="group" aria-label="Режим выхода">' +
+          '<button class="btn btn--outlined btn--sm" type="button" data-act="net-mode" data-mode="proxy" aria-pressed="' + (mode === "proxy") + '">proxy — автоматически</button>' +
+          '<button class="btn btn--outlined btn--sm" type="button" data-act="net-mode" data-mode="direct" aria-pressed="' + (mode === "direct") + '">direct — вручную</button>' +
+        "</div><p class=\"hint mt2\">proxy сжигает сервер при free limit или смерти и идёт к следующему, пока они не закончатся. direct оставляет выбранный сервер и возвращает ошибку.</p></section>" +
+        networkPing() + networkSubs() + networkRefresh() + networkServer() +
+      "</div></aside>";
   }
 
   function viewNetwork() {
     const e = state.exit;
     const lead = e && !e.error
-      ? "Селектор " + esc(e.group) + " · трафик идёт через него только у провайдеров, привязанных к этому транспорту"
+      ? "Селектор " + esc(e.group) + " · " + ((e.mode || "proxy") === "proxy" ? "автоматический обход" : "ручной выбор")
       : "Куда уходит трафик и как собирается список узлов.";
     return pageHead("Сеть", lead) +
-      '<div class="net-list">' + networkServer() + networkNow() + networkPing() + networkSubs() + networkRefresh() + "</div>";
+      '<div class="card" id="exit-card">' + networkTable() + "</div>" +
+      networkDrawer();
+  }
+
+  // ---------------------------------------------------------------- view: statistics
+
+  function statsTotal(day) {
+    return (day.ok || 0) + (day.refused || 0) + (day.aborted || 0);
+  }
+
+  function statsDayCard(day) {
+    const models = (day.by_model || []).map((m) =>
+      '<div class="kv"><div class="kv-k mono">' + esc(m.model) + '</div><div class="kv-v">' +
+      fmt(m.ok) + " / " + fmt(m.refused) + " / " + fmt(m.aborted) + "</div></div>").join("") || '<div class="hint">Нет данных.</div>';
+    const providers = (day.by_provider || []).map((p) =>
+      '<div class="kv"><div class="kv-k">' + esc(p.provider) + '</div><div class="kv-v">' +
+      fmt(p.ok) + " / " + fmt(p.refused) + " / " + fmt(p.aborted) + "</div></div>").join("") || '<div class="hint">Нет данных.</div>';
+    const addresses = (day.by_address || []).map((a) =>
+      '<div class="kv"><div class="kv-k mono">' + esc(a.address) + (a.family ? ' <span class="hint">' + esc(a.family) + "</span>" : "") + '</div><div class="kv-v">' +
+      fmt(a.ok) + " / " + fmt(a.refused) + " / " + fmt(a.aborted) + "</div></div>").join("") || '<div class="hint">Нет данных.</div>';
+    return '<div class="stat-detail"><div class="stat-detail-head"><h3>' + esc(day.day) + '</h3>' +
+      '<button class="btn btn--text btn--sm" type="button" data-act="stats-day" data-day="">Закрыть</button></div>' +
+      '<div class="stat-detail-grid"><section><h4>Модели</h4>' + models + "</section>" +
+      "<section><h4>Провайдеры</h4>" + providers + "</section>" +
+      "<section><h4>IP выхода</h4>" + addresses + "</section></div></div>";
+  }
+
+  function viewStats() {
+    const st = state.stats;
+    if (!st) return pageHead("Статистика", "Запросы по дням, моделям, провайдерам и адресам выхода.") + '<div class="hint">Загрузка…</div>';
+    const days = st.days || [];
+    const today = st.today || days[0] || {};
+    const rows = days.map((d) => {
+      const total = statsTotal(d);
+      const selected = state.statsDay === d.day ? " selected" : "";
+      return '<tr class="stats-row' + selected + '" data-act="stats-day" data-day="' + esc(d.day) + '">' +
+        "<td>" + esc(dayLabel(d.day)) + "</td>" +
+        '<td class="num">' + fmt(total) + "</td>" +
+        '<td class="num ok">' + fmt(d.ok) + "</td>" +
+        '<td class="num err">' + fmt(d.refused) + "</td>" +
+        '<td class="num warn">' + fmt(d.aborted) + "</td>" +
+        '<td class="num">' + fmt((d.by_model || []).length) + "</td>" +
+        '<td class="num">' + fmt((d.by_address || []).length) + "</td>" +
+        '<td class="num">' + fmt((d.by_provider || []).length) + "</td></tr>";
+    }).join("") || '<tr><td colspan="8" class="hint">Записей пока нет.</td></tr>';
+    const selectedDay = days.find((d) => d.day === state.statsDay);
+    return pageHead("Статистика", "Запросы по дням, моделям, провайдерам и адресам выхода.") +
+      '<div class="stat-cards">' +
+        '<div class="stat"><b>' + fmt(statsTotal(today)) + '</b><span>сегодня</span></div>' +
+        '<div class="stat"><b class="ok">' + fmt(today.ok || 0) + '</b><span>успешно</span></div>' +
+        '<div class="stat"><b class="err">' + fmt(today.refused || 0) + '</b><span>отказов</span></div>' +
+        '<div class="stat"><b class="warn">' + fmt(today.aborted || 0) + '</b><span>обрывов</span></div>' +
+        '<div class="stat wide"><b>' + fmt(days.length) + '</b><span>дней в истории</span></div>' +
+      "</div>" +
+      '<div class="card"><div class="toolbar"><div class="card-title">По дням</div>' +
+        '<button class="btn btn--text btn--sm danger-text" type="button" data-act="stats-clear">Очистить историю</button></div>' +
+        '<div class="table-wrap mt3"><table class="stats-table"><thead><tr><th>День</th><th class="num">Всего</th>' +
+        '<th class="num">OK</th><th class="num">Отказ</th><th class="num">Обрыв</th><th class="num">Модели</th>' +
+        '<th class="num">IP</th><th class="num">Провайдеры</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
+        '<p class="hint mt3">Нажмите на день, чтобы увидеть разбивку. Очистка удаляет всю историю, включая текущий день.</p></div>' +
+      (selectedDay ? statsDayCard(selectedDay) : "");
   }
 
   // ---------------------------------------------------------------- view: settings
@@ -2517,6 +2684,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     providers: viewProviders,
     models: viewModels,
     network: viewNetwork,
+    stats: viewStats,
     settings: viewSettings,
   };
 
@@ -2927,18 +3095,48 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       }
       return;
     }
-    if (act === "exit-reset") {
+    if (act === "net-settings") {
+      state.netSettings = !state.netSettings;
+      render(true);
+      return;
+    }
+    if (act === "net-mode") {
+      const mode = el.dataset.mode;
+      if (mode !== "proxy" && mode !== "direct") return;
       state.busy.add("exit");
       render(true);
       try {
-        const all = el.dataset.all === "1";
-        await api("/_control/exit/reset", { body: all ? { all: true } : { name: el.dataset.name } });
-        toast(all ? "Записи о сгоревших узлах очищены" : el.dataset.name + ": запись очищена");
+        await api("/_control/exit/mode", { method: "PUT", body: { mode } });
+        toast(mode === "proxy" ? "Режим proxy: автоматический обход" : "Режим direct: ручной выбор");
         await refreshCurrent(true);
       } catch (err) {
         toast(err.message, "err");
       } finally {
         state.busy.delete("exit");
+        render(true);
+      }
+      return;
+    }
+    if (act === "stats-day") {
+      const day = el.dataset.day || "";
+      state.statsDay = state.statsDay === day ? "" : day;
+      render(true);
+      return;
+    }
+    if (act === "stats-clear") {
+      const ok = await ask("Очистить всю статистику запросов? Это необратимо.", "Очистить");
+      if (!ok) return;
+      state.busy.add("stats");
+      render(true);
+      try {
+        await api("/_control/stats/clear", { method: "POST", body: {} });
+        state.statsDay = "";
+        toast("Статистика очищена");
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("stats");
         render(true);
       }
       return;
@@ -2975,7 +3173,14 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     return value;
   }
 
-  document.addEventListener("change", async (event) => {    const dedupe = event.target.closest("#sub-dedupe");
+  document.addEventListener("change", async (event) => {
+    const sort = event.target.closest("#node-sort");
+    if (sort) {
+      state.nodeSort = sort.value;
+      render(true);
+      return;
+    }
+    const dedupe = event.target.closest("#sub-dedupe");
 
     if (dedupe) {
       const mode = dedupe.value;

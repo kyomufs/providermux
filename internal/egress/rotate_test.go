@@ -19,6 +19,7 @@ type fakeController struct {
 	nodes   []string
 	now     string
 	dead    map[string]bool
+	delays  map[string]int
 	secret  string
 	probes  []string
 	chosen  []string
@@ -58,7 +59,13 @@ func (c *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"message":"Timeout"}`)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]int{"delay": 42})
+		delay := 42
+		if c.delays != nil {
+			if d, ok := c.delays[name]; ok {
+				delay = d
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]int{"delay": delay})
 	default:
 		http.NotFound(w, r)
 	}
@@ -229,5 +236,75 @@ func TestSettleReturnsToTheFirstMember(t *testing.T) {
 	}
 	if len(ctrl.chosen) != 1 {
 		t.Fatalf("chosen = %v, want the second call to be a no-op", ctrl.chosen)
+	}
+}
+
+// TestTerminalVerdictsSurviveALaterProbe — a ping is evidence, not a pardon.
+// A node that spent its quota stays spent, and a node that failed stays failed,
+// even when a later probe succeeds: otherwise every check-all resurrects the
+// pool and the next request is sent into the same refusal.
+func TestTerminalVerdictsSurviveALaterProbe(t *testing.T) {
+	ledger := &Ledger{nodes: map[string]NodeRecord{}}
+	if err := ledger.Mark("burned", NodeBurned, "quota", 0, "free limit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Mark("burned", NodeOK, "http", 12, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := ledger.Get("burned"); rec.State != NodeBurned {
+		t.Fatalf("state = %q, want burned", rec.State)
+	}
+	if err := ledger.Mark("dead", NodeFailed, "tcp", 0, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Mark("dead", NodeOK, "tcp", 8, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := ledger.Get("dead"); rec.State != NodeFailed {
+		t.Fatalf("state = %q, want failed", rec.State)
+	}
+	if err := ledger.Reset(nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ledger.Snapshot()); n != 0 {
+		t.Fatalf("after reset: %d records, want 0", n)
+	}
+}
+
+// TestRotationPrefersTheFastestLiveNode — the list is a set of candidates, not
+// a priority order. A slow node above a fast one must not win.
+func TestRotationPrefersTheFastestLiveNode(t *testing.T) {
+	c := &fakeController{
+		nodes:  []string{"slow", "fast", "medium"},
+		now:    "slow",
+		delays: map[string]int{"slow": 300, "fast": 40, "medium": 120},
+	}
+	rot, _ := newRotator(t, c, 3)
+
+	got, err := rot.Rotate(context.Background())
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if got != "fast" {
+		t.Fatalf("rotated to %q, want fast", got)
+	}
+}
+
+// TestBurnCurrentBurnsTheFastestNode — DIRECT is the first member, but a real
+// node in that position is still a node and must be burnable. Treating every
+// first member as DIRECT left the fastest exit permanently unburnable.
+func TestBurnCurrentBurnsTheFastestNode(t *testing.T) {
+	c := &fakeController{nodes: []string{"DIRECT", "fast", "slow"}, now: "fast"}
+	rot, _ := newRotator(t, c, 3)
+
+	name, err := rot.BurnCurrent(context.Background(), "quota")
+	if err != nil {
+		t.Fatalf("BurnCurrent: %v", err)
+	}
+	if name != "fast" {
+		t.Fatalf("burned %q, want fast", name)
+	}
+	if !rot.ledger.Burned("fast") {
+		t.Fatal("fast is not burned")
 	}
 }

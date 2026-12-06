@@ -68,9 +68,10 @@ type Store struct {
 // legal and means the caller did not know it: it still counts towards the
 // totals, and it creates no entry of its own.
 type Outcome struct {
-	Model   string
-	Address string
-	Key     string
+	Provider string
+	Model    string
+	Address  string
+	Key      string
 }
 
 // DayCounters are the counters of a single day.
@@ -86,6 +87,10 @@ type DayCounters struct {
 	Aborted int64 `json:"aborted"`
 	// ByModel is the breakdown by model.
 	ByModel map[string]*ModelCounters `json:"by_model,omitempty"`
+	// ByProvider is the breakdown by provider. The model alone does not say
+	// which service spent the quota: the same model name can be served by more
+	// than one provider, and the operator needs to see whose limit is moving.
+	ByProvider map[string]*ProviderCounters `json:"by_provider,omitempty"`
 	// ByAddress is the breakdown by the egress address the request left from.
 	// Empty when the daemon does not know its address: the provider's anonymous
 	// limiter buckets quota by that address, and the IPv4 and IPv6 buckets are
@@ -101,6 +106,14 @@ type ModelCounters struct {
 	Refused int64 `json:"refused"`
 	Aborted int64 `json:"aborted"`
 	// LastSeen is the moment of the last request to the model.
+	LastSeen int64 `json:"last_seen,omitempty"`
+}
+
+// ProviderCounters are the counters of a single provider.
+type ProviderCounters struct {
+	OK       int64 `json:"ok"`
+	Refused  int64 `json:"refused"`
+	Aborted  int64 `json:"aborted"`
 	LastSeen int64 `json:"last_seen,omitempty"`
 }
 
@@ -229,6 +242,12 @@ func (s *Store) record(o Outcome, kind outcomeKind) {
 	day := s.dayLocked(now)
 	kind.bump(&day.OK, &day.Refused, &day.Aborted)
 
+	if o.Provider != "" {
+		p := s.providerLocked(day, o.Provider)
+		kind.bump(&p.OK, &p.Refused, &p.Aborted)
+		p.LastSeen = now.UnixMilli()
+	}
+
 	if o.Model != "" {
 		m := s.modelLocked(day, o.Model)
 		kind.bump(&m.OK, &m.Refused, &m.Aborted)
@@ -303,9 +322,10 @@ func (s *Store) dayForLocked(key string) *DayCounters {
 	d, ok := s.days[key]
 	if !ok {
 		d = &DayCounters{
-			ByModel:   make(map[string]*ModelCounters),
-			ByAddress: make(map[string]*AddressCounters),
-			Keys:      make(map[string]*KeyCounters),
+			ByModel:    make(map[string]*ModelCounters),
+			ByProvider: make(map[string]*ProviderCounters),
+			ByAddress:  make(map[string]*AddressCounters),
+			Keys:       make(map[string]*KeyCounters),
 		}
 		s.days[key] = d
 	}
@@ -323,6 +343,19 @@ func (s *Store) modelLocked(day *DayCounters, model string) *ModelCounters {
 		day.ByModel[model] = m
 	}
 	return m
+}
+
+// providerLocked returns the counters of a provider within a day.
+func (s *Store) providerLocked(day *DayCounters, provider string) *ProviderCounters {
+	if day.ByProvider == nil {
+		day.ByProvider = make(map[string]*ProviderCounters)
+	}
+	p, ok := day.ByProvider[provider]
+	if !ok {
+		p = &ProviderCounters{}
+		day.ByProvider[provider] = p
+	}
+	return p
 }
 
 // addressLocked returns the counters of an egress address within a day.
@@ -450,19 +483,29 @@ type Snapshot struct {
 
 // DaySnapshot are the counters of a single day, for reading.
 type DaySnapshot struct {
-	Day       string            `json:"day"`
-	OK        int64             `json:"ok"`
-	Refused   int64             `json:"refused"`
-	Aborted   int64             `json:"aborted"`
-	ByModel   []ModelSnapshot   `json:"by_model,omitempty"`
-	ByAddress []AddressSnapshot `json:"by_address,omitempty"`
-	KeyCount  int               `json:"key_count,omitempty"`
-	Keys      []KeySnapshot     `json:"keys,omitempty"`
+	Day        string             `json:"day"`
+	OK         int64              `json:"ok"`
+	Refused    int64              `json:"refused"`
+	Aborted    int64              `json:"aborted"`
+	ByModel    []ModelSnapshot    `json:"by_model,omitempty"`
+	ByProvider []ProviderSnapshot `json:"by_provider,omitempty"`
+	ByAddress  []AddressSnapshot  `json:"by_address,omitempty"`
+	KeyCount   int                `json:"key_count,omitempty"`
+	Keys       []KeySnapshot      `json:"keys,omitempty"`
 }
 
 // ModelSnapshot are the counters of a single model.
 type ModelSnapshot struct {
 	Model    string `json:"model"`
+	OK       int64  `json:"ok"`
+	Refused  int64  `json:"refused"`
+	Aborted  int64  `json:"aborted"`
+	LastSeen int64  `json:"last_seen,omitempty"`
+}
+
+// ProviderSnapshot are the counters of a single provider.
+type ProviderSnapshot struct {
+	Provider string `json:"provider"`
 	OK       int64  `json:"ok"`
 	Refused  int64  `json:"refused"`
 	Aborted  int64  `json:"aborted"`
@@ -534,6 +577,7 @@ func (s *Store) Snapshot() Snapshot {
 		day := DaySnapshot{Day: key, OK: d.OK, Refused: d.Refused, Aborted: d.Aborted}
 
 		day.ByModel = modelSnapshots(d.ByModel)
+		day.ByProvider = providerSnapshots(d.ByProvider)
 
 		addresses := make([]string, 0, len(d.ByAddress))
 		for address := range d.ByAddress {
@@ -598,6 +642,24 @@ func modelSnapshots(byModel map[string]*ModelCounters) []ModelSnapshot {
 		m := byModel[name]
 		out = append(out, ModelSnapshot{
 			Model: name, OK: m.OK, Refused: m.Refused, Aborted: m.Aborted, LastSeen: m.LastSeen,
+		})
+	}
+	return out
+}
+
+// providerSnapshots converts a by-provider map into an ordered list.
+func providerSnapshots(byProvider map[string]*ProviderCounters) []ProviderSnapshot {
+	names := make([]string, 0, len(byProvider))
+	for name := range byProvider {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]ProviderSnapshot, 0, len(names))
+	for _, name := range names {
+		p := byProvider[name]
+		out = append(out, ProviderSnapshot{
+			Provider: name, OK: p.OK, Refused: p.Refused, Aborted: p.Aborted, LastSeen: p.LastSeen,
 		})
 	}
 	return out

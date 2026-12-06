@@ -106,13 +106,37 @@ func (l *Ledger) Burned(name string) bool {
 	return ok && rec.State == NodeBurned
 }
 
-// Mark records a measurement or a decision.
+// Mark records a measurement.
+//
+// A failed or burned node keeps its verdict: the panel's "probe all" button and
+// the periodic liveness check are measurements of whether a node answers, not
+// decisions that the node has recovered. Reviving it here made a burn last only
+// until the next automatic ping, which is exactly how a spent free lane kept
+// being selected. Only a rebuild of the subscription list clears verdicts.
 func (l *Ledger) Mark(name, state, check string, delay int, reason string) error {
 	if l == nil || name == "" {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if prev, ok := l.nodes[name]; ok && (prev.State == NodeFailed || prev.State == NodeBurned) {
+		return nil
+	}
+	return l.setLocked(name, state, check, delay, reason)
+}
+
+// Burn marks the node as spent and keeps the provider's reason.
+func (l *Ledger) Burn(name, reason string) error {
+	if l == nil || name == "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.setLocked(name, NodeBurned, "", 0, reason)
+}
+
+// setLocked writes one record and persists it. The caller holds the lock.
+func (l *Ledger) setLocked(name, state, check string, delay int, reason string) error {
 	l.nodes[name] = NodeRecord{
 		State:   state,
 		Check:   check,
@@ -121,11 +145,6 @@ func (l *Ledger) Mark(name, state, check string, delay int, reason string) error
 		Updated: time.Now().UTC(),
 	}
 	return l.persistLocked()
-}
-
-// Burn marks the node as spent and keeps the provider's reason.
-func (l *Ledger) Burn(name, reason string) error {
-	return l.Mark(name, NodeBurned, "", 0, reason)
 }
 
 // Reset clears the records for the named nodes. An empty list clears all.

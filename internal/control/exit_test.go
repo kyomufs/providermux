@@ -592,3 +592,34 @@ func TestExitStatusWithoutRotation(t *testing.T) {
 		t.Fatal("error is empty; the panel cannot tell rotation is absent")
 	}
 }
+
+// TestTheModeIsReadAndChangedOverThePanelRoute — the switch has to live on the
+// same surface as the nodes it changes, and an unknown mode is rejected rather
+// than stored.
+func TestTheModeIsReadAndChangedOverThePanelRoute(t *testing.T) {
+	h := exitUnderTest(t)
+
+	rec := call(t, h, http.MethodGet, "exit/mode", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"proxy"`) {
+		t.Fatalf("GET body = %s, want proxy", rec.Body)
+	}
+
+	rec = call(t, h, http.MethodPut, "exit/mode", `{"mode":"direct"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", rec.Code, rec.Body)
+	}
+	if got := h.Exit.Mode(); got != egress.ModeDirect {
+		t.Fatalf("mode = %q, want direct", got)
+	}
+
+	rec = call(t, h, http.MethodPut, "exit/mode", `{"mode":"sideways"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown mode status = %d, want 400", rec.Code)
+	}
+	if got := h.Exit.Mode(); got != egress.ModeDirect {
+		t.Fatalf("mode changed to %q after a bad request", got)
+	}
+}

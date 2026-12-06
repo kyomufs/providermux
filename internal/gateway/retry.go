@@ -56,6 +56,12 @@ const rotationTries = 3
 // wait, and the loop returns through the ordinary failure path.
 func (h *Handler) backoff(ctx context.Context, failed int) bool {
 	wait := h.Retry.Delay * time.Duration(failed)
+	// A proxy walk can visit hundreds of nodes. Linear growth would turn the
+	// last hops into minutes of waiting for a pool that is already exhausted;
+	// the cap keeps the cost of a hopeless walk bounded.
+	if wait > 2*time.Second {
+		wait = 2 * time.Second
+	}
 	if wait <= 0 {
 		return ctx.Err() == nil
 	}

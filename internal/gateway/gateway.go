@@ -171,6 +171,18 @@ type Handler struct {
 	// knows the address, and the mapping from address to selector member lives
 	// in the rotator. nil means burn decisions are not persisted.
 	Burn func(ctx context.Context, reason string) error
+
+	// Fail marks the node carrying traffic as dead after a transport failure.
+	// nil means transport verdicts are not persisted.
+	Fail func(ctx context.Context, reason string) error
+
+	// Proxy reports whether the exit hops automatically.
+	//
+	// A function, not a bool: the panel changes the mode live. In proxy mode a
+	// quota refusal or a dead node is answered by the next server, not by the
+	// client, and the hop budget is the pool rather than retry.attempts. In
+	// direct mode the operator's choice stands and the refusal is passed on.
+	Proxy func() bool
 }
 
 // RoundTripperFactory hands out the transport for requests.
@@ -633,6 +645,13 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 	}
 
 	attempts := h.Retry.attempts()
+	// The proxy mode budget is the pool, not the client's retry policy: the
+	// free lane's refusal is not something the client repeats, and one spent
+	// node must not end the session while another node remains.
+	limit := attempts
+	if h.proxyHops(p.ID()) {
+		limit = maxProxyHops
+	}
 
 	for attempt := 1; ; attempt++ {
 		// The egress address is read per attempt, not per request: a rotation
@@ -648,7 +667,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		if err != nil {
 			h.warn("provider %q: assembling the request: %v", p.ID(), err)
 			writeError(w, http.StatusInternalServerError, "gateway error", err.Error())
-			h.recordAbort(model.ID, address, "")
+			h.recordAbort(p.ID(), model.ID, address, "")
 			return
 		}
 
@@ -672,7 +691,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		if err != nil {
 			wd.stop()
 			writeError(w, http.StatusInternalServerError, "gateway error", err.Error())
-			h.recordAbort(model.ID, address, h.fingerprint(key))
+			h.recordAbort(p.ID(), model.ID, address, h.fingerprint(key))
 			return
 		}
 		upstream.Header = prepared.Headers
@@ -710,7 +729,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 				}
 				writeError(w, http.StatusGatewayTimeout, "timeout",
 					"the provider did not answer: "+cause.Error())
-				h.recordAbort(model.ID, address, h.fingerprint(key))
+				h.recordAbort(p.ID(), model.ID, address, h.fingerprint(key))
 				return
 			}
 
@@ -719,14 +738,24 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 			// transport failure. The same applies to the counters — a broken
 			// path is not the provider refusing.
 			h.warn("provider %q: connection: %v", p.ID(), err)
-			if attempt < attempts && h.rotationAllowed(p.ID()) && h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
+			if attempt < limit && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.proxyHops(p.ID()) {
+				if h.Fail != nil {
+					if ferr := h.Fail(r.Context(), "transport: "+err.Error()); ferr != nil {
+						h.warn("provider %q: marking the dead exit: %v", p.ID(), ferr)
+					}
+				}
+				if h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
+					continue
+				}
+			}
+			if attempt < attempts && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
 				continue
 			}
 			if attempt < attempts && h.backoff(r.Context(), attempt) {
 				continue
 			}
 			writeError(w, http.StatusBadGateway, "transport", "the provider is unreachable: "+err.Error())
-			h.recordAbort(model.ID, address, h.fingerprint(key))
+			h.recordAbort(p.ID(), model.ID, address, h.fingerprint(key))
 			return
 		}
 
@@ -749,10 +778,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 				// this as a success would hide it from the monitor exactly where
 				// it costs most.
 				h.warn("provider %q: stream cut short: %v", p.ID(), cause)
-				h.recordAbort(model.ID, address, h.fingerprint(key))
+				h.recordAbort(p.ID(), model.ID, address, h.fingerprint(key))
 				return
 			}
-			h.recordSuccess(model.ID, address, h.fingerprint(key))
+			h.recordSuccess(p.ID(), model.ID, address, h.fingerprint(key))
 			return
 		}
 
@@ -768,7 +797,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 				continue
 			}
 			writeError(w, http.StatusBadGateway, "transport", "reading the response: "+readErr.Error())
-			h.recordAbort(model.ID, address, h.fingerprint(key))
+			h.recordAbort(p.ID(), model.ID, address, h.fingerprint(key))
 			return
 		}
 
@@ -795,7 +824,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		// two minutes and answered the same address again a minute later. A new
 		// exit alone does not answer that, and neither does a wait alone — the
 		// exit whose day is spent stays spent.
-		if attempt < attempts && h.rotationAllowed(p.ID()) && h.rotateAfterQuota(r.Context(), p.ID(), address, failure) && h.backoff(r.Context(), attempt) {
+		if attempt < limit && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.rotateAfterQuota(r.Context(), p.ID(), address, failure) && h.backoff(r.Context(), attempt) {
 			continue
 		}
 
@@ -862,7 +891,7 @@ func (h *Handler) writeRefusal(w http.ResponseWriter, resp *http.Response, body 
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
 
-	h.recordRefusal(model.ID, address, h.fingerprint(key))
+	h.recordRefusal(p.ID(), model.ID, address, h.fingerprint(key))
 	h.warn("provider %q: refusal %d from %s, key rejected: %t: %s",
 		p.ID(), failure.Status, address, failure.KeyRejected, excerpt(body, refusalExcerpt))
 }
@@ -1163,6 +1192,26 @@ func (h *Handler) addressesFor(id provider.ID) AddressResolver {
 	return h.Addresses
 }
 
+// proxyHops reports whether a refused or dead exit is answered by another one.
+func (h *Handler) proxyHops(id provider.ID) bool {
+	return h.Proxy != nil && h.Proxy() && h.rotationAllowed(id)
+}
+
+// directMode reports an explicit operator choice to stay on one exit.
+//
+// nil is the legacy deployment that never named a mode: it keeps the old
+// behaviour, where retry.attempts above one permits a quota rotation.
+func (h *Handler) directMode(id provider.ID) bool {
+	return h.Proxy != nil && !h.Proxy()
+}
+
+// maxProxyHops bounds one request in proxy mode.
+//
+// The pool is the real budget: a rotation that cannot find a live node stops
+// on its own. This is only a guard against a controller that keeps naming the
+// same address, which would otherwise turn the loop into an infinite one.
+const maxProxyHops = 512
+
 // rotationAllowed reports whether Rotate moves the exit this provider uses.
 func (h *Handler) rotationAllowed(id provider.ID) bool {
 	if h.RotateFor == nil {
@@ -1192,16 +1241,16 @@ func (h *Handler) refreshAddressFor(id provider.ID) {
 }
 
 // recordSuccess records a successful request.
-func (h *Handler) recordSuccess(model, address, key string) {
+func (h *Handler) recordSuccess(providerID provider.ID, model, address, key string) {
 	if h.State != nil {
-		h.State.RecordSuccess(state.Outcome{Model: model, Address: address, Key: key})
+		h.State.RecordSuccess(state.Outcome{Provider: string(providerID), Model: model, Address: address, Key: key})
 	}
 }
 
 // recordRefusal records a refusal received from the provider.
-func (h *Handler) recordRefusal(model, address, key string) {
+func (h *Handler) recordRefusal(providerID provider.ID, model, address, key string) {
 	if h.State != nil {
-		h.State.RecordRefusal(state.Outcome{Model: model, Address: address, Key: key})
+		h.State.RecordRefusal(state.Outcome{Provider: string(providerID), Model: model, Address: address, Key: key})
 	}
 }
 
@@ -1212,9 +1261,9 @@ func (h *Handler) recordRefusal(model, address, key string) {
 // anything, and the error column of the monitor is read as the provider's
 // fault. Mixing them in would make the counters the client decides by — which
 // are exactly the retry signals — report someone else's failure.
-func (h *Handler) recordAbort(model, address, key string) {
+func (h *Handler) recordAbort(providerID provider.ID, model, address, key string) {
 	if h.State != nil {
-		h.State.RecordAbort(state.Outcome{Model: model, Address: address, Key: key})
+		h.State.RecordAbort(state.Outcome{Provider: string(providerID), Model: model, Address: address, Key: key})
 	}
 }
 

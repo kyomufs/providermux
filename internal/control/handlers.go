@@ -152,6 +152,29 @@ func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.State.Snapshot())
 }
 
+// handleStatsClear erases the counters.
+//
+// The operation is destructive and deliberately explicit: the panel asks first,
+// and the route refuses GET so that a link preview or a stray refresh cannot
+// wipe the history. It clears the counters only — the key pool and the egress
+// verdicts are different state and keep their own surfaces.
+func (h *Handler) handleStatsClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "stats/clear")
+		return
+	}
+	if h.State == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"cleared": false})
+		return
+	}
+	if err := h.State.Clear(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	h.info("stats: counters cleared")
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
+}
+
 // handleModels answers with the catalog of all providers.
 func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

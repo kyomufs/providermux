@@ -102,6 +102,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleStatus(w, r)
 	case "stats":
 		h.handleStats(w, r)
+	case "stats/clear":
+		h.handleStatsClear(w, r)
 	case "models":
 		h.handleModels(w, r)
 	case "keys":
@@ -132,10 +134,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleExitSchedule(w, r)
 	case "exit/ping":
 		h.handleExitPing(w, r)
+	case "exit/mode":
+		h.handleExitMode(w, r)
 	case "exit/burn":
 		h.handleExitBurn(w, r)
-	case "exit/reset":
-		h.handleExitReset(w, r)
 	case "subscriptions":
 		h.handleSubscriptions(w, r)
 	case "subscriptions/mode":

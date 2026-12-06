@@ -30,6 +30,10 @@ type RefreshConfig struct {
 	Check string
 	// Rotator reloads the rebuilt profile and returns the exit home.
 	Rotator *Rotator
+	// Ledger holds node verdicts. A successful rebuild is the only event that
+	// clears them: the subscription may have replaced the nodes or renewed the
+	// quota, and neither is knowable from a ping.
+	Ledger *Ledger
 	// Log is where the result is written. May be nil.
 	Log *state.Logger
 }
@@ -192,6 +196,16 @@ func (f *Refresher) run(ctx context.Context) (Report, error) {
 	profile := filepath.Join(f.cfg.Out, profileFile)
 	if err := f.cfg.Rotator.Reload(ctx, profile); err != nil {
 		return Report{Nodes: nodesLine(string(out))}, err
+	}
+	// A rebuilt list is a new pool. Verdicts belonged to the nodes and quota of
+	// the previous list: keeping them would make the panel show "burned" for a
+	// name that now points at a fresh node, or hide a replacement behind a dead
+	// verdict inherited from its predecessor. This is the only reset in the
+	// system; pings and "check all" never clear a verdict.
+	if f.cfg.Ledger != nil {
+		if err := f.cfg.Ledger.Reset(nil); err != nil {
+			return Report{Nodes: nodesLine(string(out))}, fmt.Errorf("egress refresh: clearing verdicts: %w", err)
+		}
 	}
 	// A reload keeps the selector's choice, and the node it names may be one the
 	// new profile no longer carries. Choose the first live node from the new

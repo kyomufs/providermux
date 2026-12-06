@@ -109,8 +109,12 @@ func TestAFailedBuildIsReportedAndDoesNotReload(t *testing.T) {
 		t.Fatalf("building the rotator: %v", err)
 	}
 	builder := fakeBuilder(t, `echo "proxprobe: all sources failed" >&2; exit 1`)
+	ledger := &Ledger{nodes: map[string]NodeRecord{}}
+	if err := ledger.Mark("node-a", NodeBurned, "quota", 0, "free limit"); err != nil {
+		t.Fatal(err)
+	}
 
-	f, err := NewRefresher(RefreshConfig{Command: builder, Out: t.TempDir(), Rotator: rot, Sources: store(t)})
+	f, err := NewRefresher(RefreshConfig{Command: builder, Out: t.TempDir(), Rotator: rot, Sources: store(t), Ledger: ledger})
 	if err != nil {
 		t.Fatalf("building the refresher: %v", err)
 	}
@@ -127,6 +131,9 @@ func TestAFailedBuildIsReportedAndDoesNotReload(t *testing.T) {
 	}
 	if f.Status().Running {
 		t.Error("status still reports running after the failure")
+	}
+	if !ledger.Burned("node-a") {
+		t.Error("a failed rebuild cleared the old verdicts")
 	}
 }
 
@@ -354,5 +361,34 @@ exit 1
 	}
 	if !strings.Contains(string(body), "Mihomo shutting down") {
 		t.Errorf("the log lost the tool's output:\n%s", body)
+	}
+}
+
+// TestASuccessfulRebuildClearsTheTerminalVerdicts — a rebuilt list is a new
+// pool. The old burns describe nodes that may not exist anymore, and keeping
+// them would make a fresh subscription look spent before its first request.
+func TestASuccessfulRebuildClearsTheTerminalVerdicts(t *testing.T) {
+	recorder := &reloadRecorder{now: "node-a"}
+	srv := recorder.server(t)
+	rot, err := NewRotator(RotatorConfig{Controller: srv.URL, Group: "egress", ProbeCount: 2})
+	if err != nil {
+		t.Fatalf("building the rotator: %v", err)
+	}
+	ledger := &Ledger{nodes: map[string]NodeRecord{}}
+	if err := ledger.Mark("node-a", NodeBurned, "quota", 0, "free limit"); err != nil {
+		t.Fatal(err)
+	}
+	builder := fakeBuilder(t, `mkdir -p "$3" && printf 'proxies:\n' > "$3/config.yaml" && echo "$3/config.yaml: 1 nodes + DIRECT"`)
+	f, err := NewRefresher(RefreshConfig{
+		Command: builder, Out: t.TempDir(), Rotator: rot, Sources: store(t), Ledger: ledger,
+	})
+	if err != nil {
+		t.Fatalf("building the refresher: %v", err)
+	}
+	if _, err := f.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := len(ledger.Snapshot()); n != 0 {
+		t.Fatalf("after a rebuild: %d verdicts, want 0", n)
 	}
 }

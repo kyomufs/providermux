@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,9 @@ type Rotator struct {
 	httpClient *http.Client
 	probeMu    sync.Mutex
 
+	modeMu sync.RWMutex
+	mode   string
+
 	mu sync.Mutex
 }
 
@@ -63,6 +67,8 @@ type RotatorConfig struct {
 	ProbeURL string
 	// ProbeCount bounds how many candidates one rotation tries.
 	ProbeCount int
+	// Mode is proxy or direct: what the gateway does with a refused exit.
+	Mode string
 	// Ping is how liveness is measured.
 	Ping Ping
 	// Ledger remembers burned nodes. nil keeps the decisions in memory.
@@ -74,6 +80,13 @@ type RotatorConfig struct {
 const (
 	controllerTimeout = 5 * time.Second
 	probeTimeout      = 4 * time.Second
+)
+
+// Rotation modes, mirrored from the configuration so the rotator can report
+// and change its own mode without importing the config package.
+const (
+	ModeProxy  = "proxy"
+	ModeDirect = "direct"
 )
 
 // NewRotator creates the rotator.
@@ -114,6 +127,13 @@ func NewRotator(cfg RotatorConfig) (*Rotator, error) {
 			return nil, err
 		}
 	}
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeProxy
+	}
+	if mode != ModeProxy && mode != ModeDirect {
+		return nil, fmt.Errorf("egress: unknown rotation mode %q", mode)
+	}
 	ledger := cfg.Ledger
 	if ledger == nil {
 		ledger = &Ledger{nodes: map[string]NodeRecord{}}
@@ -125,6 +145,7 @@ func NewRotator(cfg RotatorConfig) (*Rotator, error) {
 		probeURL:   probe,
 		probeCount: cfg.ProbeCount,
 		ping:       ping,
+		mode:       mode,
 		ledger:     ledger,
 		client:     &http.Client{},
 	}
@@ -154,13 +175,7 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 	}
 	p := r.Ping()
 	tried := 0
-	for _, name := range all {
-		if name == now {
-			continue
-		}
-		if r.ledger.Burned(name) {
-			continue
-		}
+	for _, name := range r.byDelay(all, now) {
 		if tried >= r.probeCount {
 			break
 		}
@@ -177,6 +192,52 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 		return name, nil
 	}
 	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
+}
+
+// byDelay returns the candidates a selection may try, fastest first.
+//
+// The controller keeps its members in subscription order, which has nothing to
+// do with how well they carry traffic: the first member is often the slowest or
+// dead. The ledger already holds every measured delay, so "proxy" means the
+// fastest known live node rather than whichever entry the subscription listed
+// first. Unmeasured nodes keep their controller order after the measured ones;
+// a stable sort makes that deterministic.
+//
+// Nodes with a failed or burned verdict are excluded. A liveness probe does not
+// revive them (Ledger.Mark preserves the verdict), so offering them here would
+// only spend the probe budget on nodes that cannot be selected.
+func (r *Rotator) byDelay(all []string, exclude string) []string {
+	records := r.ledger.Snapshot()
+	out := make([]string, 0, len(all))
+	for _, name := range all {
+		if name == exclude || r.blocked(name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		di, dj := 0, 0
+		if rec, ok := records[out[i]]; ok {
+			di = rec.DelayMS
+		}
+		if rec, ok := records[out[j]]; ok {
+			dj = rec.DelayMS
+		}
+		if di == 0 {
+			return false
+		}
+		if dj == 0 {
+			return true
+		}
+		return di < dj
+	})
+	return out
+}
+
+// blocked reports whether the ledger holds a verdict against the node.
+func (r *Rotator) blocked(name string) bool {
+	rec, ok := r.ledger.Get(name)
+	return ok && (rec.State == NodeFailed || rec.State == NodeBurned)
 }
 
 // Prime chooses the first live node at startup, or keeps the current one when
@@ -202,7 +263,7 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 	}
 	p := r.Ping()
 	home := all[0]
-	if now != "" && now != home && !r.ledger.Burned(now) {
+	if now != "" && now != home && !r.blocked(now) {
 		if delay, err := r.measure(ctx, now, p); err == nil {
 			_ = r.ledger.Mark(now, NodeOK, "ping:"+p.Mode, delay, "")
 			return now, nil
@@ -210,10 +271,7 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 		_ = r.ledger.Mark(now, NodeFailed, "ping:"+p.Mode, 0, "startup probe failed")
 	}
 	tried := 0
-	for _, name := range all {
-		if name == home || r.ledger.Burned(name) {
-			continue
-		}
+	for _, name := range r.byDelay(all, home) {
 		if tried >= r.probeCount {
 			break
 		}
@@ -232,6 +290,25 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
 }
 
+// FailCurrent marks the node carrying traffic as dead.
+//
+// A transport failure is not a quota verdict, but it is a verdict on the path:
+// leaving the node eligible would send the next request through the same dead
+// server. DIRECT is not a node and is left alone.
+func (r *Rotator) FailCurrent(ctx context.Context, reason string) (string, error) {
+	all, now, err := r.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 || now == "" || strings.EqualFold(now, "DIRECT") {
+		return now, nil
+	}
+	if err := r.ledger.Mark(now, NodeFailed, "transport", 0, reason); err != nil {
+		return now, err
+	}
+	return now, nil
+}
+
 // BurnCurrent marks the node carrying traffic as spent and reports its name.
 //
 // DIRECT is the deployment's own address, not a server that can be replaced by
@@ -242,7 +319,7 @@ func (r *Rotator) BurnCurrent(ctx context.Context, reason string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if len(all) == 0 || now == "" || now == all[0] {
+	if len(all) == 0 || now == "" || strings.EqualFold(now, "DIRECT") {
 		return now, nil
 	}
 	if err := r.ledger.Burn(now, reason); err != nil {
@@ -254,11 +331,6 @@ func (r *Rotator) BurnCurrent(ctx context.Context, reason string) (string, error
 // Burn marks a named node as spent.
 func (r *Rotator) Burn(name, reason string) error {
 	return r.ledger.Burn(name, reason)
-}
-
-// ResetNodes forgets measurements and burn decisions.
-func (r *Rotator) ResetNodes(names []string) error {
-	return r.ledger.Reset(names)
 }
 
 // NodeStates returns the ledger snapshot.
@@ -468,3 +540,21 @@ func (r *Rotator) Members(ctx context.Context) ([]string, string, error) {
 
 // Group reports the selector this rotator moves.
 func (r *Rotator) Group() string { return r.group }
+
+// Mode reports whether the gateway hops automatically.
+func (r *Rotator) Mode() string {
+	r.modeMu.RLock()
+	defer r.modeMu.RUnlock()
+	return r.mode
+}
+
+// SetMode changes the live strategy.
+func (r *Rotator) SetMode(mode string) error {
+	if mode != ModeProxy && mode != ModeDirect {
+		return fmt.Errorf("egress: unknown rotation mode %q", mode)
+	}
+	r.modeMu.Lock()
+	defer r.modeMu.Unlock()
+	r.mode = mode
+	return nil
+}

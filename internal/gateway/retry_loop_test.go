@@ -525,3 +525,142 @@ func TestTheAddressFollowsTheProviderPath(t *testing.T) {
 		t.Fatalf("rotations = %d, want 1", got)
 	}
 }
+
+// TestProxyModeHopsOnQuotaWithoutRetryAttempts — the operator's proxy mode owns
+// the hop budget. retry.attempts is one, the client never repeats a free-lane
+// refusal, and the request still reaches the second server instead of dying in
+// the chat with "Free usage limit reached".
+func TestProxyModeHopsOnQuotaWithoutRetryAttempts(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("content-type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, quotaBody)
+			return
+		}
+		streamHandler(w)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 1, Delay: time.Millisecond}
+	h.Proxy = func() bool { return true }
+	addr := &switchingAddress{addr: "203.0.113.7"}
+	h.Addresses = addr
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		addr.set("198.51.100.9")
+		return "next-node", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("upstream hits = %d, want 2", got)
+	}
+	if got := rotations.Load(); got != 1 {
+		t.Fatalf("rotations = %d, want 1", got)
+	}
+}
+
+// TestDirectModeKeepsTheQuotaRefusal — direct means the operator chose this
+// server. The refusal is passed through verbatim and nothing is rotated.
+func TestDirectModeKeepsTheQuotaRefusal(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, quotaBody)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 5, Delay: time.Millisecond}
+	h.Proxy = func() bool { return false }
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		return "next-node", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", rec.Code)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("upstream hits = %d, want 1", got)
+	}
+	if got := rotations.Load(); got != 0 {
+		t.Fatalf("rotations = %d, want 0", got)
+	}
+}
+
+// TestProxyModeHopsOffADeadServer — a dead transport is a verdict on the path,
+// so proxy mode marks the node failed and moves on even when retry.attempts is
+// one. The client must not receive the broken connection while a live node
+// remains.
+func TestProxyModeHopsOffADeadServer(t *testing.T) {
+	var hits, rotations, failures atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		streamHandler(w)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 1, Delay: time.Millisecond}
+	h.Proxy = func() bool { return true }
+	h.Addresses = &switchingAddress{addr: "203.0.113.7"}
+	h.Fail = func(context.Context, string) error { failures.Add(1); return nil }
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		return "next-node", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := failures.Load(); got != 1 {
+		t.Fatalf("failures = %d, want 1", got)
+	}
+	if got := rotations.Load(); got != 1 {
+		t.Fatalf("rotations = %d, want 1", got)
+	}
+}
+
+// TestDirectModeDoesNotHopOffADeadServer — direct mode keeps the chosen exit
+// and reports the transport failure; a retry, if configured, stays on the same
+// server.
+func TestDirectModeDoesNotHopOffADeadServer(t *testing.T) {
+	var rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 3, Delay: time.Millisecond}
+	h.Proxy = func() bool { return false }
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		return "next-node", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if got := rotations.Load(); got != 0 {
+		t.Fatalf("rotations = %d, want 0", got)
+	}
+}

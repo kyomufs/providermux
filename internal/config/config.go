@@ -169,6 +169,12 @@ type RotationPolicy struct {
 	Controller string
 	// Group is the selector group whose choice is the exit address.
 	Group string
+	// Mode decides what happens to a request whose exit refuses it.
+	//
+	// proxy — burn the spent node, move to the fastest live one and repeat,
+	// until the pool is exhausted. direct — keep the operator's choice and
+	// return the refusal; the operator picks the next node in the panel.
+	Mode string
 	// Transport is the transport whose exit the controller moves.
 	//
 	// A deployment may split transports between providers — one provider on the
@@ -600,6 +606,11 @@ const (
 	RotationOff = "off"
 )
 
+// RotationModes returns the allowed egress rotation modes.
+func RotationModes() []string {
+	return []string{RotationModeProxy, RotationModeDirect}
+}
+
 // RotationValues returns the allowed values of the key rotation axis.
 func RotationValues() []string {
 	return []string{RotationOn, RotationOff}
@@ -654,6 +665,14 @@ const (
 	// DefaultRetryDelay is the pause before a second attempt.
 	DefaultRetryDelay = 500 * time.Millisecond
 
+	// Rotation modes.
+	RotationModeProxy  = "proxy"
+	RotationModeDirect = "direct"
+
+	// DefaultRotationMode is proxy: a deployment that configured a controller
+	// asked for automatic exit selection. Direct is an explicit choice.
+	DefaultRotationMode = RotationModeProxy
+
 	// DefaultProbeCount is how many nodes a rotation tries before giving up.
 	//
 	// One dead node in the pool is normal; a probe round is what tells the two
@@ -694,6 +713,7 @@ func Default() *Config {
 	c.ReasoningIdleTimeout.Set(DefaultReasoningIdleTimeout, SourceDefault)
 	c.Retry = RetryPolicy{Attempts: DefaultRetryAttempts, Delay: DefaultRetryDelay}
 	c.Rotation = RotationPolicy{
+		Mode:        DefaultRotationMode,
 		ProbeURL:    egress.DefaultURL,
 		ProbeCount:  DefaultProbeCount,
 		PingMode:    egress.DefaultPingMode,
@@ -809,6 +829,7 @@ type retryShape struct {
 type rotationShape struct {
 	Controller  *string `json:"controller"`
 	Group       *string `json:"group"`
+	Mode        *string `json:"mode"`
 	Transport   *string `json:"transport"`
 	Secret      *string `json:"secret"`
 	ProbeURL    *string `json:"probe_url"`
@@ -938,6 +959,9 @@ func (c *Config) applyFile(path string) error {
 		}
 		if r.Group != nil {
 			c.Rotation.Group = *r.Group
+		}
+		if r.Mode != nil {
+			c.Rotation.Mode = *r.Mode
 		}
 		if r.Transport != nil {
 			c.Rotation.Transport = *r.Transport
@@ -1284,6 +1308,13 @@ func (c *Config) Validate() error {
 			c.Rotation.Controller, c.Rotation.Group)
 	}
 	if c.Rotation.Enabled() {
+		mode := c.Rotation.Mode
+		if mode == "" {
+			mode = DefaultRotationMode
+		}
+		if err := checkEnum("rotation.mode", mode, RotationModes()); err != nil {
+			return err
+		}
 		u, err := url.Parse(c.Rotation.Controller)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("config: invalid rotation.controller %q: want an http(s) base URL", c.Rotation.Controller)
