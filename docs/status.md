@@ -24,6 +24,15 @@
   (exit 0).
 - 2026-12-06 — боевой демон перезапущен с новым бинарём, `/v1/models` → 200,
   живой chat completion → 200, выход остался DIRECT.
+- 2026-12-06 — adminvps развёрнут по `docs/runbooks/server-mode.md`:
+  `https://pmux.kyomufs.ru` → Caddy → `127.0.0.1:8787`, токен обязателен.
+  Проверено снаружи: `/v1/models` → 200, панель `/` → 200, без токена → 401;
+  chat `opencode/deepseek-v4.1-flash-free` → 200, содержимое `ok`. Egress:
+  mihomo на `127.0.0.1:19091/7891/17891`, 146 узлов, выбран не-DIRECT узел.
+- 2026-12-06 — 403 `UNSUPPORTED_LOCATION` от Antigravity больше не считается
+  исчерпанной квотой: узел не сжигается и не меняется. Проверено живым
+  запросом: до и после отказа выбран один и тот же узел, `burned` пуст;
+  `go test ./... -count=1` (exit 0), коммит `d389860`.
 
 ## Doing
 
@@ -31,11 +40,12 @@
 
 ## Next
 
-- Пересобрать профиль `egress` на машине, где доступна подписка: источник
-  `auth.easy-api.live` сейчас отвечает таймаутом, поэтому listener `probe` на
-  ноутбуке ещё не появился; HTTP-пинг до этого работает через fallback на
-  controller delay.
-- Развернуть на adminvps по `docs/runbooks/server-mode.md`.
+- Antigravity отвечает `403 UNSUPPORTED_LOCATION` на выходах Finland и Germany;
+  это ограничение региона аккаунта, а не шлюза. Проверить аккаунт в стране, где
+  Gemini Code Assist for individuals доступен; шлюз при этом уже не вращает
+  выход и не сжигает узел.
+- На ноутбуке переключить плагин на `https://pmux.kyomufs.ru` и вставить токен
+  с adminvps; локальный демон после этого можно не запускать.
 
 ## Blocked
 
