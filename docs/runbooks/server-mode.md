@@ -117,13 +117,15 @@ curl -s -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/_control/ex
 
 ## Плагин DSH
 
-В настройках плагина `providermux-dsh`:
+В DSH открой **Plugins → providermux-dsh**. На странице плагина есть секция
+**Gateway** с полями:
 
 - `Base URL` — `https://ai.example.com`;
 - `Token` — тот же токен, что в конфиге демона.
 
-Плагин ходит на `/v1/models` и `/v1/chat/completions`. Перезапуск DSH после
-смены полей не нужен: значения читаются при каждом запросе.
+Нажми **Save**: хост проверит URL, запишет профиль и переподключит плагин без
+перезапуска DSH. Плагин ходит на `/v1/models` и `/v1/chat/completions`, значения
+читаются при каждом запросе.
 
 ## Обновление списка выходов
 
