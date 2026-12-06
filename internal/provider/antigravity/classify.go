@@ -35,7 +35,7 @@ var permissionText = regexp.MustCompile(`(?i)permission_denied|does not have per
 
 // addressText are the text signals of a refusal about where the request comes
 // from. Another account does not fix it, another egress address might.
-var addressText = regexp.MustCompile(`(?i)location is not supported|unsupported_country|not available in your country|user location|region is not supported|geo.?restrict`)
+var addressText = regexp.MustCompile(`(?i)location is not supported|unsupported_country|not (currently )?available in your (country|location)|user location|region is not supported|geo.?restrict`)
 
 // Classify implements provider.Provider.
 func (p *Provider) Classify(resp *http.Response, body []byte) provider.Failure {
@@ -80,7 +80,12 @@ func (p *Provider) Classify(resp *http.Response, body []byte) provider.Failure {
 	// rotating a pool of accounts over it only multiplies refused requests from
 	// an address the service has already judged.
 	if addressText.MatchString(lower) {
+		// An address refusal is not a spent allowance. Clear the quota verdict
+		// too: a 403 carrying PERMISSION_DENIED is not evidence that the free
+		// lane's counter moved, and burning the exit over it would hide a
+		// perfectly healthy node until an operator resets it by hand.
 		f.KeyRejected = false
+		f.QuotaRejected = false
 		f.AddressRejected = true
 	}
 
