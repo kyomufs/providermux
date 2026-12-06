@@ -8,8 +8,9 @@
 
 - статический бинарь `providermux` (сборка с `CGO_ENABLED=0`);
 - `proxprobe`, если список выходов собирается из подписок;
-- `mihomo` с контроллером на `127.0.0.1:9091`, mixed-port на `127.0.0.1:7891`
-  и профилем, который пишет `proxprobe`;
+- `mihomo` с отдельным контроллером (на adminvps — `127.0.0.1:19091`),
+  mixed-port на `127.0.0.1:7891` и профилем, который пишет `proxprobe`.
+  Порт `9091` на adminvps занят Authelia, поэтому контроллер вынесен;
 - подписки в `~/.config/providermux/subscriptions.json` (права `0600`).
 
 Порт 9091 и 7891 не открываются наружу: их использует только демон.
@@ -21,16 +22,15 @@
 ```json
 {
   "mode": "server",
-  "listen": "0.0.0.0:8787",
-  "public_url": "https://ai.example.com",
-  "token": "длинный-случайный-токен",
+  "listen": "127.0.0.1:8787",
+  "public_url": "https://pmux.kyomufs.ru",
   "transport": "proxy",
   "transport_settings": {
     "url": "http://127.0.0.1:7891"
   },
   "retry": { "attempts": 4, "delay": "500ms" },
   "rotation": {
-    "controller": "http://127.0.0.1:9091",
+    "controller": "http://127.0.0.1:19091",
     "group": "egress",
     "transport": "proxy",
     "probe_count": 6,
@@ -51,7 +51,9 @@
 
 `public_url` — то, что увидит оператор в панели и вставит в плагин. Если за
 VPS стоит reverse proxy с TLS, это его внешний адрес; сам демон TLS не делает.
-`token` обязателен: без него серверный режим не стартует.
+Токен не пишется в `config.json`: он лежит в `~/.config/providermux/env`
+(`PROVIDERMUX_TOKEN=...`, права `0600`) и подхватывается systemd-юнитом.
+Без токена серверный режим не стартует.
 
 `ping` принимает `tcp`, `http-get`, `http-post`. HTTP-режимы идут через
 отдельный listener `probe` (`127.0.0.1:17891`), который создаёт `proxprobe`;
@@ -60,7 +62,10 @@ VPS стоит reverse proxy с TLS, это его внешний адрес; с
 
 ## systemd
 
-`/etc/systemd/system/providermux.service`:
+На adminvps юнит пишет NixOS-модуль `modules/services/providermux.nix`, это
+user-юнит пользователя `kyomufs` с `linger=true`. Он запускает
+`~/.local/bin/providermux up` через drop-in и читает `envFile`. Пример
+самостоятельного unit-файла (не для adminvps):
 
 ```ini
 [Unit]
@@ -100,15 +105,19 @@ journalctl -u providermux -f
 ```sh
 ufw allow 443/tcp
 ufw deny 8787/tcp
+# на adminvps внешний TLS держит Caddy на 8444 за aeza-релеем,
+# а прямой 8787 закрыт firewall
 ```
 
 ## Проверка
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' \
-  -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/v1/models   # 200
-curl -s -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/_control/status
-curl -s -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/_control/exit
+  -H "Authorization: Bearer $PROVIDERMUX_TOKEN" https://pmux.kyomufs.ru/v1/models   # 200
+curl -s -H "Authorization: Bearer $PROVIDERMUX_TOKEN" https://pmux.kyomufs.ru/_control/status
+curl -s -H "Authorization: Bearer $PROVIDERMUX_TOKEN" https://pmux.kyomufs.ru/_control/exit
+curl -s -o /dev/null -w '%{http_code}\n' https://pmux.kyomufs.ru/             # 200, панель
+curl -s -o /dev/null -w '%{http_code}\n' https://pmux.kyomufs.ru/v1/models    # 401 без токена
 ```
 
 В панели на вкладке «Сеть» видно упорядоченный список, состояние каждого узла и
@@ -120,7 +129,7 @@ curl -s -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/_control/ex
 В DSH открой **Plugins → providermux-dsh**. На странице плагина есть секция
 **Gateway** с полями:
 
-- `Base URL` — `https://ai.example.com`;
+- `Base URL` — `https://pmux.kyomufs.ru`;
 - `Token` — тот же токен, что в конфиге демона.
 
 Нажми **Save**: хост проверит URL, запишет профиль и переподключит плагин без
@@ -130,5 +139,6 @@ curl -s -H 'Authorization: Bearer ТОКЕН' https://ai.example.com/_control/ex
 ## Обновление списка выходов
 
 `egress_refresh` сам запускает `proxprobe`, загружает новый профиль в mihomo и
-выбирает первый живой узел, не помеченный сгоревшим. Внешний таймер поверх
+выбирает первый живой узел, не помеченный сгоревшим. На adminvps это происходит
+раз в 24 часа; ручной запуск — `POST /_control/exit/refresh`. Внешний таймер поверх
 этого не нужен: второй владелец перезапустит ядро и оборвёт туннели.
