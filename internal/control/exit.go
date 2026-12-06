@@ -2,9 +2,11 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -30,6 +32,19 @@ type ExitState struct {
 	Interval string `json:"interval,omitempty"`
 	// Error — why the controller could not be read, when it could not.
 	Error string `json:"error,omitempty"`
+	// Ping — how liveness is measured.
+	Ping PingState `json:"ping"`
+	// Burned — how many nodes are spent, for the header summary.
+	Burned int `json:"burned"`
+}
+
+// PingState is the probe configuration as the panel renders it.
+type PingState struct {
+	Mode    string `json:"mode"`
+	URL     string `json:"url"`
+	Timeout string `json:"timeout"`
+	Proxy   string `json:"proxy,omitempty"`
+	Group   string `json:"group,omitempty"`
 }
 
 // ExitNode is one member of the group.
@@ -42,6 +57,18 @@ type ExitNode struct {
 	// from no manifest has none, and the panel shows it as such rather than
 	// inventing a group.
 	Sources []string `json:"sources,omitempty"`
+	// State — the last measurement or burn decision: ok, failed or burned.
+	State string `json:"state,omitempty"`
+	// Check — which check produced the state.
+	Check string `json:"check,omitempty"`
+	// DelayMS — the last measured round trip.
+	DelayMS int `json:"delay_ms,omitempty"`
+	// Reason — why the node failed or was burned.
+	Reason string `json:"reason,omitempty"`
+	// Updated — when the record was written.
+	Updated string `json:"updated,omitempty"`
+	// Burned — shorthand the panel uses for the row class.
+	Burned bool `json:"burned,omitempty"`
 }
 
 // ExitControl is the movable exit: its nodes, the subscription refresh and the
@@ -56,6 +83,18 @@ type ExitControl interface {
 	Members(ctx context.Context) ([]string, string, error)
 	// Delay measures one node through the controller.
 	Delay(ctx context.Context, name string) (int, error)
+	// Probe measures one node with the configured check.
+	Probe(ctx context.Context, name string) (int, error)
+	// Ping reports the probe configuration.
+	Ping() egress.Ping
+	// SetPing changes it on the live daemon.
+	SetPing(egress.Ping)
+	// NodeStates returns the ledger.
+	NodeStates() map[string]egress.NodeRecord
+	// Burn marks a node as spent.
+	Burn(name, reason string) error
+	// ResetNodes clears measurements and burn decisions.
+	ResetNodes(names []string) error
 	// Select makes the group's choice the named node.
 	Select(ctx context.Context, name string) error
 	// Group is the selector the controller moves.
@@ -95,10 +134,17 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "exit")
 		return
 	}
+	// A deployment without rotation still serves the panel and server mode.
+	// Touching a nil exit here used to panic, and the browser saw an empty
+	// reply instead of the server card it was opening the page for.
+	if h.Exit == nil {
+		writeJSON(w, http.StatusOK, ExitState{Error: "egress rotation is not configured"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), exitBudget)
 	defer cancel()
 
-	state := ExitState{Group: h.Exit.Group(), Refresh: h.Exit.RefreshStatus()}
+	state := ExitState{Group: h.Exit.Group(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping())}
 	if every := h.Exit.Interval(); every > 0 {
 		state.Interval = every.String()
 	}
@@ -120,14 +166,33 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 	// The provenance is a property of the list the controller loaded, not of
 	// the controller: it is known only after a rebuild that wrote a manifest.
 	sources := h.Exit.NodeSources()
+	records := h.Exit.NodeStates()
 	for _, name := range all {
-		state.Nodes = append(state.Nodes, ExitNode{Name: name, Now: name == now, Sources: sources[name]})
+		node := ExitNode{Name: name, Now: name == now, Sources: sources[name]}
+		if rec, ok := records[name]; ok {
+			node.State = rec.State
+			node.Check = rec.Check
+			node.DelayMS = rec.DelayMS
+			node.Reason = rec.Reason
+			node.Burned = rec.State == egress.NodeBurned
+			if !rec.Updated.IsZero() {
+				node.Updated = rec.Updated.Format(time.RFC3339)
+			}
+			if node.Burned {
+				state.Burned++
+			}
+		}
+		state.Nodes = append(state.Nodes, node)
 	}
 	writeJSON(w, http.StatusOK, state)
 }
 
 // handleExitProbe measures one node, or every node when no name is given.
 func (h *Handler) handleExitProbe(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "exit")
 		return
@@ -186,7 +251,7 @@ func (h *Handler) handleExitProbe(w http.ResponseWriter, r *http.Request) {
 				out[i] = result{Name: name, Error: "not measured: the budget expired"}
 				return
 			}
-			delay, err := h.Exit.Delay(ctx, name)
+			delay, err := h.Exit.Probe(ctx, name)
 			if err != nil {
 				if ctx.Err() != nil {
 					// The request was cut by the panel budget, not by the node:
@@ -206,6 +271,10 @@ func (h *Handler) handleExitProbe(w http.ResponseWriter, r *http.Request) {
 
 // handleExitSelect makes a node the exit.
 func (h *Handler) handleExitSelect(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "exit")
 		return
@@ -234,6 +303,10 @@ func (h *Handler) handleExitSelect(w http.ResponseWriter, r *http.Request) {
 // proxy in between. The panel polls the status, where the same rebuild shows as
 // running and then as finished or failed.
 func (h *Handler) handleExitRefresh(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "exit")
 		return
@@ -256,6 +329,10 @@ func (h *Handler) handleExitRefresh(w http.ResponseWriter, r *http.Request) {
 
 // handleExitSchedule reads or changes the interval.
 func (h *Handler) handleExitSchedule(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		state := map[string]any{"refresh": h.Exit.RefreshStatus()}
@@ -284,6 +361,180 @@ func (h *Handler) handleExitSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleExitPing reads or changes the probe configuration.
+func (h *Handler) handleExitPing(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, pingState(egress.Ping{}.Normalized()))
+			return
+		}
+		notConfigured(w, "egress rotation")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
+	case http.MethodPut:
+		var req PingState
+		if err := decodeBody(r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		// A mode switch from the panel may carry only the mode. Keep the
+		// current URL, proxy and timeout in that case: an omitted field is not
+		// a request to reset it, and an empty timeout would reject the switch.
+		current := h.Exit.Ping()
+		if req.Timeout == "" {
+			req.Timeout = current.Timeout.String()
+		}
+		timeout, err := time.ParseDuration(req.Timeout)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "timeout must be a duration such as 4s"})
+			return
+		}
+		if req.URL == "" {
+			req.URL = current.URL
+		}
+		if req.Proxy == "" {
+			req.Proxy = current.Proxy
+		}
+		if req.Group == "" {
+			req.Group = current.Group
+		}
+		p := egress.Ping{Mode: req.Mode, URL: req.URL, Timeout: timeout, Proxy: req.Proxy, Group: req.Group}
+		if err := p.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		h.Exit.SetPing(p)
+		if err := h.persistPing(p); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		h.info("exit: ping mode is %s", p.Mode)
+		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
+	default:
+		methodNotAllowed(w, "exit")
+	}
+}
+
+// handleExitBurn marks a node as spent by hand.
+func (h *Handler) handleExitBurn(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "exit")
+		return
+	}
+	var req struct {
+		Name   string `json:"name"`
+		Reason string `json:"reason"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
+		return
+	}
+	if req.Reason == "" {
+		req.Reason = "marked in the panel"
+	}
+	if err := h.Exit.Burn(req.Name, req.Reason); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	h.info("exit: %q marked burned: %s", req.Name, req.Reason)
+	writeJSON(w, http.StatusOK, map[string]any{"name": req.Name, "state": egress.NodeBurned})
+}
+
+// handleExitReset clears measurements and burn decisions.
+func (h *Handler) handleExitReset(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		notConfigured(w, "egress rotation")
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "exit")
+		return
+	}
+	var req struct {
+		Name  string   `json:"name"`
+		Names []string `json:"names"`
+		All   bool     `json:"all"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	names := req.Names
+	if req.Name != "" {
+		names = []string{req.Name}
+	}
+	if !req.All && len(names) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name, names or all is required"})
+		return
+	}
+	if req.All {
+		names = nil
+	}
+	if err := h.Exit.ResetNodes(names); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	h.info("exit: reset %d node record(s)", len(names))
+	writeJSON(w, http.StatusOK, map[string]any{"reset": len(names), "all": req.All})
+}
+
+// persistPing writes the probe settings into the config file without touching
+// the live-only fields the panel does not own.
+func (h *Handler) persistPing(p egress.Ping) error {
+	if h.Config == nil || h.Config.Paths.ConfigFile == "" {
+		return nil
+	}
+	path := h.Config.Paths.ConfigFile
+	doc := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err == nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("config: decoding %s: %w", path, err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	rotation, _ := doc["rotation"].(map[string]any)
+	if rotation == nil {
+		rotation = map[string]any{}
+	}
+	rotation["ping"] = p.Mode
+	rotation["ping_proxy"] = p.Proxy
+	rotation["ping_timeout"] = p.Timeout.String()
+	doc["rotation"] = rotation
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		return fmt.Errorf("config: writing %s: %w", path, err)
+	}
+	return nil
+}
+
+func pingState(p egress.Ping) PingState {
+	p = p.Normalized()
+	return PingState{
+		Mode:    p.Mode,
+		URL:     p.URL,
+		Timeout: p.Timeout.String(),
+		Proxy:   p.Proxy,
+		Group:   p.Group,
+	}
+}
+
 // parseInterval reads the interval the panel writes.
 //
 // Zero is a value, not an absence: an operator who turns the refresh off expects
@@ -301,4 +552,8 @@ func parseInterval(s string) (time.Duration, error) {
 		return 0, errors.New("interval must not be negative")
 	}
 	return every, nil
+}
+
+func notConfigured(w http.ResponseWriter, what string) {
+	writeJSON(w, http.StatusNotImplemented, map[string]any{"error": what + " is not configured"})
 }

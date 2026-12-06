@@ -36,8 +36,19 @@ type Rotator struct {
 	probeCount int
 	client     *http.Client
 
-	mu     sync.Mutex
-	cursor int
+	// The ledger outlives a process: a node burned by a quota refusal must not
+	// come back just because the daemon restarted.
+	ledger *Ledger
+
+	// Probe settings are changed live from the panel, so they have their own
+	// lock: rotation holds mu for the length of a walk and must not deadlock a
+	// reader of the settings.
+	pingMu     sync.RWMutex
+	ping       Ping
+	httpClient *http.Client
+	probeMu    sync.Mutex
+
+	mu sync.Mutex
 }
 
 // RotatorConfig are the settings of the rotator.
@@ -52,6 +63,10 @@ type RotatorConfig struct {
 	ProbeURL string
 	// ProbeCount bounds how many candidates one rotation tries.
 	ProbeCount int
+	// Ping is how liveness is measured.
+	Ping Ping
+	// Ledger remembers burned nodes. nil keeps the decisions in memory.
+	Ledger *Ledger
 }
 
 // Budgets. A rotation happens inside a client request, so every number here is
@@ -83,24 +98,53 @@ func NewRotator(cfg RotatorConfig) (*Rotator, error) {
 	if probe == "" {
 		probe = DefaultURL
 	}
-	return &Rotator{
+	ping := cfg.Ping
+	if ping.Mode == "" {
+		// A caller that did not ask for a mode gets the controller's delay
+		// endpoint, which is what this rotator used before modes existed.
+		ping.Mode = "controller"
+		ping.Proxy = ""
+	}
+	ping = ping.Normalized()
+	if cfg.Ping.URL == "" {
+		ping.URL = probe
+	}
+	if ping.Mode != "controller" {
+		if err := ping.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	ledger := cfg.Ledger
+	if ledger == nil {
+		ledger = &Ledger{nodes: map[string]NodeRecord{}}
+	}
+	r := &Rotator{
 		controller: u,
 		group:      cfg.Group,
 		secret:     cfg.Secret,
 		probeURL:   probe,
 		probeCount: cfg.ProbeCount,
+		ping:       ping,
+		ledger:     ledger,
 		client:     &http.Client{},
-	}, nil
+	}
+	r.httpClient = pingClient(ping)
+	return r, nil
 }
 
-// Rotate moves the group to a different, live node and reports its name.
+// Rotate moves the group to the first live, not burned node in the
+// controller's order.
 //
-// Candidates are taken in the controller's own order, starting after the
-// current choice, so consecutive rotations walk the list instead of probing the
-// same few nodes. The node is probed before it is selected: the group is left
-// untouched when nothing alive is found, because a dead exit is worse than the
-// spent one the caller already had.
+// WHY FROM THE TOP, NOT AFTER THE CURRENT CHOICE. The list is already sorted by
+// the builder: probing it in order is the operator's priority, and a walk that
+// starts after the current node turns the list into a ring where a healthy
+// server above the spent one is never tried. A node burned by a quota refusal
+// is skipped permanently; a node that fails this probe is skipped for this
+// walk but stays eligible, because a timeout is not a spent quota.
 func (r *Rotator) Rotate(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	all, now, err := r.list(ctx)
 	if err != nil {
 		return "", err
@@ -108,25 +152,25 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 	if len(all) < 2 {
 		return "", fmt.Errorf("egress: group %q has %d node(s): nothing to rotate to", r.group, len(all))
 	}
-
-	start := 0
-	for i, name := range all {
+	p := r.Ping()
+	tried := 0
+	for _, name := range all {
 		if name == now {
-			start = i + 1
+			continue
+		}
+		if r.ledger.Burned(name) {
+			continue
+		}
+		if tried >= r.probeCount {
 			break
 		}
-	}
-
-	tried := 0
-	for offset := 0; offset < len(all) && tried < r.probeCount; offset++ {
-		name := all[(start+offset)%len(all)]
-		if name == now {
-			continue
-		}
 		tried++
-		if err := r.probe(ctx, name); err != nil {
+		delay, err := r.measure(ctx, name, p)
+		if err != nil {
+			_ = r.ledger.Mark(name, NodeFailed, "ping:"+p.Mode, 0, err.Error())
 			continue
 		}
+		_ = r.ledger.Mark(name, NodeOK, "ping:"+p.Mode, delay, "")
 		if err := r.selectNode(ctx, name); err != nil {
 			return "", err
 		}
@@ -135,17 +179,98 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
 }
 
-// Settle returns the group to its first member, which the profile keeps as the
-// direct exit.
+// Prime chooses the first live node at startup, or keeps the current one when
+// it is a real node and still answers.
 //
-// WHY THIS EXISTS. A rotation is an answer to one refusal, not a new permanent
-// home: without a way back, the gateway keeps the node a refusal pushed it to
-// long after the direct address answers again, and a spent node stays in use
-// forever. The profile puts the direct exit first for exactly this reason, so
-// the first member is the default by construction, not by name.
+// WHY NOT SETTLE TO HOME. The gateway's purpose here is to send provider
+// traffic through the proxy. Returning the selector to DIRECT makes the daemon
+// look configured while it leaves from the host's own address. Keeping a
+// working node across a restart is the same decision seen from the other side.
+func (r *Rotator) Prime(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	all, now, err := r.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 {
+		return "", fmt.Errorf("egress: group %q has no members", r.group)
+	}
+	if len(all) == 1 {
+		return all[0], nil
+	}
+	p := r.Ping()
+	home := all[0]
+	if now != "" && now != home && !r.ledger.Burned(now) {
+		if delay, err := r.measure(ctx, now, p); err == nil {
+			_ = r.ledger.Mark(now, NodeOK, "ping:"+p.Mode, delay, "")
+			return now, nil
+		}
+		_ = r.ledger.Mark(now, NodeFailed, "ping:"+p.Mode, 0, "startup probe failed")
+	}
+	tried := 0
+	for _, name := range all {
+		if name == home || r.ledger.Burned(name) {
+			continue
+		}
+		if tried >= r.probeCount {
+			break
+		}
+		tried++
+		delay, err := r.measure(ctx, name, p)
+		if err != nil {
+			_ = r.ledger.Mark(name, NodeFailed, "ping:"+p.Mode, 0, err.Error())
+			continue
+		}
+		_ = r.ledger.Mark(name, NodeOK, "ping:"+p.Mode, delay, "")
+		if err := r.selectNode(ctx, name); err != nil {
+			return "", err
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
+}
+
+// BurnCurrent marks the node carrying traffic as spent and reports its name.
 //
-// Best effort by design: a controller that refuses the reset must not turn a
-// successful answer into a failure, so the caller logs and moves on.
+// DIRECT is the deployment's own address, not a server that can be replaced by
+// another member: marking it would hide the fact that the quota belongs to the
+// host and every later request would still leave from it.
+func (r *Rotator) BurnCurrent(ctx context.Context, reason string) (string, error) {
+	all, now, err := r.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 || now == "" || now == all[0] {
+		return now, nil
+	}
+	if err := r.ledger.Burn(now, reason); err != nil {
+		return now, err
+	}
+	return now, nil
+}
+
+// Burn marks a named node as spent.
+func (r *Rotator) Burn(name, reason string) error {
+	return r.ledger.Burn(name, reason)
+}
+
+// ResetNodes forgets measurements and burn decisions.
+func (r *Rotator) ResetNodes(names []string) error {
+	return r.ledger.Reset(names)
+}
+
+// NodeStates returns the ledger snapshot.
+func (r *Rotator) NodeStates() map[string]NodeRecord {
+	return r.ledger.Snapshot()
+}
+
+// Settle returns the group to its first member, the direct exit.
+//
+// The gateway no longer calls this automatically: a successful answer is not a
+// reason to move a working exit, and a spent node is handled by the ledger.
+// The method remains for an explicit operator request and for older callers.
 func (r *Rotator) Settle(ctx context.Context) error {
 	all, now, err := r.list(ctx)
 	if err != nil {
@@ -171,25 +296,6 @@ func (r *Rotator) list(ctx context.Context) ([]string, string, error) {
 		return nil, "", fmt.Errorf("egress: reading group %q: %w", r.group, err)
 	}
 	return body.All, body.Now, nil
-}
-
-// probe asks the controller to fetch probeURL through the node.
-//
-// The controller performs the request on the node's side, so a success says
-// both that the node is reachable and that it carries traffic. A node that
-// answers with a delay of zero is treated as dead: the field is the round trip
-// the controller measured, and zero means it measured nothing.
-func (r *Rotator) probe(ctx context.Context, name string) error {
-	var body struct {
-		Delay int `json:"delay"`
-	}
-	if err := r.get(ctx, name+"/delay", &body, probeTimeout, r.probeURL); err != nil {
-		return err
-	}
-	if body.Delay <= 0 {
-		return fmt.Errorf("egress: node %q reported no delay", name)
-	}
-	return nil
 }
 
 // selectNode makes the group's choice the given node.

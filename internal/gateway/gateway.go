@@ -165,14 +165,12 @@ type Handler struct {
 	// means every provider leaves by the movable exit.
 	RotateFor func(id provider.ID) bool
 
-	// Settle returns the exit to its default, and is called after an answer
-	// that arrived on a rotated exit.
+	// Burn marks the node carrying traffic as spent after a quota refusal.
 	//
-	// WHY. A rotation answers one refusal; it is not a new home. Without this,
-	// the node a refusal pushed the gateway to stays in use after the default
-	// exit answers again — measured: a node kept for hours after the address it
-	// replaced had recovered. nil means the exit has no default to return to.
-	Settle func(ctx context.Context) error
+	// The node is decided by the exit, not by the request: the gateway only
+	// knows the address, and the mapping from address to selector member lives
+	// in the rotator. nil means burn decisions are not persisted.
+	Burn func(ctx context.Context, reason string) error
 }
 
 // RoundTripperFactory hands out the transport for requests.
@@ -636,11 +634,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 
 	attempts := h.Retry.attempts()
 
-	// Whether this request has already moved the exit. It is what makes the
-	// return to the default exit a consequence of an answer that worked, not a
-	// periodic housekeeping nobody asked for.
-	rotated := false
-
 	for attempt := 1; ; attempt++ {
 		// The egress address is read per attempt, not per request: a rotation
 		// between two attempts IS a change of this value, and the lanes a
@@ -726,6 +719,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 			// transport failure. The same applies to the counters — a broken
 			// path is not the provider refusing.
 			h.warn("provider %q: connection: %v", p.ID(), err)
+			if attempt < attempts && h.rotationAllowed(p.ID()) && h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
+				continue
+			}
 			if attempt < attempts && h.backoff(r.Context(), attempt) {
 				continue
 			}
@@ -757,9 +753,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 				return
 			}
 			h.recordSuccess(model.ID, address, h.fingerprint(key))
-			if rotated {
-				h.settleAfterSuccess()
-			}
 			return
 		}
 
@@ -803,7 +796,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		// exit alone does not answer that, and neither does a wait alone — the
 		// exit whose day is spent stays spent.
 		if attempt < attempts && h.rotationAllowed(p.ID()) && h.rotateAfterQuota(r.Context(), p.ID(), address, failure) && h.backoff(r.Context(), attempt) {
-			rotated = true
 			continue
 		}
 

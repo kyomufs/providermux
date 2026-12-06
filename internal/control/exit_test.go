@@ -499,6 +499,11 @@ func TestEveryNodeIsProbedConcurrently(t *testing.T) {
 // Embedding the real type supplies the methods the probe path does not call.
 type blockingExit struct{ *egress.Exit }
 
+func (blockingExit) Probe(ctx context.Context, name string) (int, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
 func (blockingExit) Delay(ctx context.Context, name string) (int, error) {
 	<-ctx.Done()
 	return 0, ctx.Err()
@@ -538,5 +543,52 @@ func TestExpiredBudgetIsNotReportedAsADeadNode(t *testing.T) {
 		if !strings.Contains(node.Error, "not measured") {
 			t.Errorf("node %q error = %q, want a not-measured reason", node.Name, node.Error)
 		}
+	}
+}
+
+// TestPingSwitchKeepsOmittedFields: switching the mode from the panel must not
+// require resending the URL, proxy and timeout, and must not reject the switch
+// because the omitted timeout parsed as zero.
+func TestPingSwitchKeepsOmittedFields(t *testing.T) {
+	h := exitUnderTest(t)
+	current := egress.Ping{
+		Mode:    "http-get",
+		URL:     "https://example.com/trace",
+		Timeout: 4 * time.Second,
+		Proxy:   "http://127.0.0.1:17891",
+		Group:   "probe",
+	}
+	h.Exit.SetPing(current)
+
+	body := strings.NewReader(`{"mode":"tcp"}`)
+	req := httptest.NewRequest(http.MethodPut, "/_control/exit/ping", body)
+	rec := httptest.NewRecorder()
+	h.handleExitPing(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	got := h.Exit.Ping()
+	if got.Mode != "tcp" || got.Timeout != current.Timeout || got.Proxy != current.Proxy || got.Group != current.Group {
+		t.Fatalf("ping = %+v, want tcp with the previous timeout/proxy/group", got)
+	}
+}
+
+// TestExitStatusWithoutRotation: a server-mode deployment with no egress
+// selector must still answer the network page. The nil exit used to panic and
+// the browser got an empty reply instead of the status it needed.
+func TestExitStatusWithoutRotation(t *testing.T) {
+	h := &Handler{}
+	req := httptest.NewRequest(http.MethodGet, "/_control/exit", nil)
+	rec := httptest.NewRecorder()
+	h.handleExitStatus(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var got ExitState
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	if got.Error == "" {
+		t.Fatal("error is empty; the panel cannot tell rotation is absent")
 	}
 }

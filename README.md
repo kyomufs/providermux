@@ -205,6 +205,7 @@ credential to "anonymous"
 | `transport` | `direct` \| `proxy` | `direct` | how traffic reaches the provider |
 | `upstream` | address | — | default address for providers that do not name their own |
 | `egress_url` | URL | the CDN trace document | where the gateway asks which address it leaves from |
+| `public_url` | URL | — | the address clients use in server mode; reported as `client_url` |
 
 The timeouts (`first_event_timeout`, `idle_timeout`, `reasoning_idle_timeout`,
 default `30s`, `120s`, `300s`) decide how long silence is tolerated before a
@@ -242,12 +243,41 @@ answer every refusal. Both levers run on a quota refusal — the wait, then the
 move — and the wait belongs to the client: it ends the moment the client does.
 
 The free lane counts its allowance **per source address** as well, so a repeat
-from the same address cannot succeed while that address is spent. `rotation` names the proxy controller whose
-selector group is the exit; on a quota refusal the gateway asks it for a live
-node (`probe_count` candidates, each probed through the controller), switches
-the group, re-reads its own address, and repeats. Without `rotation` a quota
-refusal reaches the client verbatim — the gateway does not repeat a counter that
-did not move.
+from the same address cannot succeed while that address is spent. `rotation`
+names the proxy controller whose selector group is the exit. On a quota refusal
+the node that carried the request is marked **burned** in
+`<state>/egress.json` and stays out of selection across restarts; the gateway
+then walks the group from the top, probes up to `probe_count` nodes, switches to
+the first live one, re-reads its own address, and repeats. A node that fails a
+probe is marked `failed` for that walk but is not burned: a timeout is not a
+spent quota. Without `rotation` a quota refusal reaches the client verbatim —
+the gateway does not repeat a counter that did not move.
+
+A connection that dies before the provider answers also rotates when `rotation`
+is configured. The node is not burned in that case, because the failure says
+nothing about its allowance.
+
+There is no automatic return to the first (direct) member after a successful
+answer. The selected node stays in place until it is burned, fails, or the list
+is rebuilt. At startup and after a rebuild the gateway keeps the current node if
+it is not the direct member and still answers; otherwise it selects the first
+live, non-burned node.
+
+The probe method is configured under `rotation`:
+
+```json
+{
+  "ping": "http-get",
+  "ping_proxy": "http://127.0.0.1:17891",
+  "ping_timeout": "4s"
+}
+```
+
+`ping` is `tcp`, `http-get`, or `http-post`. HTTP probes switch a separate
+`probe` selector and send the request through the listener bound to it, so
+measuring a node never moves the live `egress` exit. `tcp` dials the node's own
+`server:port`; for `DIRECT` it dials the probe URL host. The default HTTP probe
+URL is the same CDN trace document used for address discovery.
 
 `rotation.transport` names which transport the selector stands behind, and it
 defaults to the deployment's own. It matters when transports are split between
@@ -320,9 +350,12 @@ build is reported in the panel without touching the live profile.
 
 ### The exit panel
 
-`#/exit` in the panel shows the group's current and home member, every node with
-a ping and a choice, the last rebuild with its error, the interval field, and the
-subscription list with its duplicate rule.
+The network panel shows the group in **controller order**, not as cards. Each
+row carries its position, node, source subscription, measured delay, state
+(`ok`, `failed`, `burned`), and actions: select, ping, burn, reset. Burned nodes
+stay visible and can be reset; they are skipped by rotation until then. The page
+also has the ping settings form, the last rebuild with its error, the interval
+field, and the subscription list with its duplicate rule.
 
 | Route | Method | What it does |
 |---|---|---|
@@ -331,6 +364,9 @@ subscription list with its duplicate rule.
 | `/_control/exit/select` | POST | `{"name": "node"}` — moves the group |
 | `/_control/exit/refresh` | POST | starts the rebuild, answers `202` at once |
 | `/_control/exit/schedule` | GET, PUT | the interval: `{"interval": "6h"}`, or `"0s"` for off |
+| `/_control/exit/ping` | GET, PUT | probe settings: `{"mode","url","timeout","proxy","group"}` |
+| `/_control/exit/burn` | POST | `{"name":"node","reason":"..."}` marks a node spent |
+| `/_control/exit/reset` | POST | `{"name"}` or `{"all":true}` clears measurements and burn decisions |
 | `/_control/subscriptions` | GET, POST, PUT, DELETE | the store: `POST {"id","url","ua"}` adds, `PUT` changes, `DELETE ?id=` removes |
 | `/_control/subscriptions/mode` | PUT | `{"dedupe": "strict" \| "host" \| "none"}` |
 
@@ -400,13 +436,18 @@ quota on behalf of whoever finds the port:
 {
   "mode": "server",
   "listen": "0.0.0.0:8787",
+  "public_url": "https://ai.example.com",
   "token": "a long random string",
   "providers": { "opencode": { "type": "opencode" } }
 }
 ```
 
-Clients then send `Authorization: Bearer <token>`, on `/v1/*` and `/_control/*`
-alike. Prefer a token in the environment over the file:
+`public_url` is the address clients should use; the status endpoint returns it
+as `client_url` together with `token_required`, and the network panel shows it
+for copying. It is required in practice behind a reverse proxy or NAT, where the
+listen address is not the address a client can reach. Clients send
+`Authorization: Bearer <token>` on `/v1/*` and `/_control/*` alike. Prefer a
+token in the environment over the file:
 
 ```
 PROVIDERMUX_TOKEN=<token>

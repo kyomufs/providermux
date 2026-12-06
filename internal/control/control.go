@@ -130,6 +130,12 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleExitRefresh(w, r)
 	case "exit/schedule":
 		h.handleExitSchedule(w, r)
+	case "exit/ping":
+		h.handleExitPing(w, r)
+	case "exit/burn":
+		h.handleExitBurn(w, r)
+	case "exit/reset":
+		h.handleExitReset(w, r)
 	case "subscriptions":
 		h.handleSubscriptions(w, r)
 	case "subscriptions/mode":

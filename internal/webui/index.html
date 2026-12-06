@@ -605,68 +605,45 @@ main.settled { animation: none; }
 .sub-main b { display: block; font: 500 var(--fs-body)/1.4 var(--sans); }
 .sub-main span { display: block; color: var(--muted); }
 
-/* node matrix: 299 chips read as a patch field, not as cards */
-.node-groups { display: flex; flex-direction: column; gap: var(--s3); max-height: 56vh; overflow-y: auto; }
-.node-group { min-width: 0; }
-.node-group-head { display: flex; align-items: center; gap: var(--s2); margin-bottom: 4px; }
-.node-group-head .hint { font-size: var(--fs-micro); font-family: var(--mono); }
-.node-group-name {
-  font: 600 var(--fs-label)/1.3 var(--mono);
+/* exit table: order is the contract, so the list is a table, not a card wall */
+.exit-table { width: 100%; border-collapse: collapse; font-size: var(--fs-meta); }
+.exit-table th {
+  height: 24px;
+  padding: 0 6px;
+  text-align: left;
+  font: 500 var(--fs-micro)/1 var(--mono);
   text-transform: uppercase;
   letter-spacing: .06em;
-  color: var(--ink-2);
-}
-.node-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 1px 6px; }
-.node {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 0 4px;
-  border-radius: var(--r);
-  border: 1px solid transparent;
-}
-.node:hover { background: var(--panel-2); border-color: var(--line); }
-.node.now { background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 38%, transparent); }
-.node-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--line-2); }
-.node-dot.ok { background: var(--readout); }
-.node-dot.err { background: var(--danger); }
-.node-dot.idle { background: var(--warn); }
-.node-pick {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.node-name { flex: 1; min-width: 0; font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-ms { font: var(--fs-micro)/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
-.node-ping {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--r);
-  background: transparent;
   color: var(--muted);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--dur) var(--ease);
+  border-bottom: 1px solid var(--line-2);
 }
-.node:hover .node-ping, .node-ping:focus-visible { opacity: 1; }
-.node-ping:hover { border-color: var(--line-2); color: var(--ink); }
-.node-ping .i { width: 14px; height: 14px; }
+.exit-table th.num, .exit-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.exit-table td { height: 30px; padding: 0 6px; border-top: 1px solid var(--line); }
+.exit-table tr:first-child td { border-top: 0; }
+.exit-table tbody tr:hover { background: var(--panel-2); }
+.exit-table tr.now { background: var(--accent-soft); }
+.exit-table tr.burned td { color: var(--muted); }
+.exit-table tr.burned .exit-name { text-decoration: line-through; text-decoration-color: var(--danger); }
+.exit-ord { width: 38px; color: var(--muted); font: var(--fs-micro)/1 var(--mono); }
+.exit-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.exit-name .node-dot { flex: none; }
+.exit-name button {
+  min-width: 0; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; cursor: pointer;
+}
+.exit-name button:hover { color: var(--accent); }
+.exit-source { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: var(--fs-micro)/1.2 var(--mono); }
+.exit-delay { font: var(--fs-micro)/1 var(--mono); color: var(--muted); }
+.exit-state { display: inline-flex; align-items: center; gap: 4px; font: var(--fs-micro)/1 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
+.exit-state.ok { color: var(--readout); }
+.exit-state.err { color: var(--danger); }
+.exit-state.idle { color: var(--muted); }
+.exit-actions { display: flex; justify-content: flex-end; gap: 2px; white-space: nowrap; }
+.exit-actions .btn { padding: 0 5px; }
+.exit-table .node-ping { opacity: 1; }
+.exit-toolbar { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.exit-scroll { max-height: 58vh; overflow: auto; }
 
 /* ---- data: chart and tables ------------------------------------------- */
 .chart { display: flex; flex-direction: column; gap: var(--s3); }
@@ -2212,35 +2189,80 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
     return n + " узлов";
   }
 
-  function nodeChip(node) {
+  function nodeState(node) {
     const probe = state.probes && state.probes[node.name];
-    const idle = probe && probe.measured === false;
-    const ms = !probe ? "" : idle || probe.error ? "—" : String(probe.delay) + " мс";
-    const dot = !probe ? "" : idle ? " idle" : probe.error ? " err" : " ok";
-    return '<div class="node' + (node.now ? " now" : "") + '">' +
-      '<span class="node-dot' + dot + '"></span>' +
-      '<button class="node-pick" type="button" data-act="exit-select" data-name="' + esc(node.name) + '"' +
-      ' title="' + esc(node.name) + (node.now ? " — выбран сейчас" : " — выбрать") + '">' +
-      '<span class="node-name">' + esc(node.name) + "</span>" +
-      '<span class="node-ms">' + esc(ms) + "</span></button>" +
-      '<button class="node-ping" data-act="exit-probe" data-name="' + esc(node.name) + '" title="Пинг" type="button">' +
-      '<svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-sync"/></svg></button></div>';
+    if (node.burned || (node.state === "burned")) return ["err", "сгорел"];
+    if (probe && probe.measured !== false) {
+      return probe.error ? ["err", "не отвечает"] : ["ok", "жив"];
+    }
+    if (node.state === "failed") return ["err", "не отвечает"];
+    if (node.state === "ok" || node.delay_ms > 0) return ["ok", "жив"];
+    return ["idle", "не измерен"];
   }
 
-  function nodeGroupBlock(source, nodes) {
-    return '<section class="node-group"><div class="node-group-head">' +
-      '<span class="node-group-name">' + esc(source) + "</span>" +
-      '<span class="hint">' + nodeCount(nodes.length) + "</span>" +
-      '<span class="spacer"></span>' +
-      '<button class="node-ping" data-act="exit-probe-group" data-source="' + esc(source) + '" title="Проверить подписку" type="button">' +
-      '<svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-bolt"/></svg></button></div>' +
-      '<div class="node-grid">' + nodes.map(nodeChip).join("") + "</div></section>";
+  function nodeDelay(node) {
+    const probe = state.probes && state.probes[node.name];
+    if (probe && probe.measured !== false && !probe.error) return probe.delay + " мс";
+    if (node.delay_ms > 0) return node.delay_ms + " мс";
+    return "—";
+  }
+
+  function exitRow(node, index) {
+    const [kind, label] = nodeState(node);
+    const source = (node.sources && node.sources.length) ? node.sources.join(" · ") : "—";
+    const busy = state.busy.has("exit") ? " disabled" : "";
+    const actions = [];
+    if (!node.now && !node.burned) {
+      actions.push('<button class="btn btn--text btn--sm" type="button" data-act="exit-select" data-name="' + esc(node.name) + '"' + busy + '>выбрать</button>');
+    }
+    actions.push('<button class="btn btn--text btn--sm" type="button" data-act="exit-probe" data-name="' + esc(node.name) + '"' + busy + '>пинг</button>');
+    actions.push(node.burned
+      ? '<button class="btn btn--text btn--sm" type="button" data-act="exit-reset" data-name="' + esc(node.name) + '"' + busy + '>вернуть</button>'
+      : '<button class="btn btn--text btn--sm" type="button" data-act="exit-burn" data-name="' + esc(node.name) + '"' + busy + '>сжечь</button>');
+    return '<tr class="' + (node.now ? "now " : "") + (node.burned ? "burned" : "") + '">' +
+      '<td class="exit-ord num">' + (index + 1) + "</td>" +
+      '<td><div class="exit-name"><span class="node-dot ' + kind + '"></span>' +
+        '<button type="button" data-act="exit-select" data-name="' + esc(node.name) + '"' + (node.now || node.burned ? " disabled" : "") +
+        ' title="' + esc(node.name) + '">' + esc(node.name) + "</button></div></td>" +
+      '<td><div class="exit-source" title="' + esc(source) + '">' + esc(source) + "</div></td>" +
+      '<td class="num"><span class="exit-delay">' + esc(nodeDelay(node)) + "</span></td>" +
+      '<td><span class="exit-state ' + kind + '">' + label + "</span></td>" +
+      '<td><div class="exit-actions">' + actions.join("") + "</div></td></tr>";
+  }
+
+  function networkPing() {
+    const e = state.exit;
+    const p = (e && e.ping) || {};
+    const open = uiOpen("network:ping");
+    const mode = p.mode || "http-get";
+    const options = [
+      ["tcp", "TCP — подключение к серверу узла"],
+      ["http-get", "HTTP GET — запрос через узел"],
+      ["http-post", "HTTP POST — запрос через узел"],
+    ].map(([value, label]) => '<option value="' + value + '"' + (mode === value ? " selected" : "") + ">" + esc(label) + "</option>").join("");
+    return '<details class="disc" data-open-key="network:ping"' + (open ? " open" : "") + ">" +
+      "<summary>" + chevron() + '<span class="disc-title">Проверка узлов</span>' +
+        '<span class="disc-head-meta"><span class="hint">' + esc(mode) + " · " + esc(p.timeout || "—") + "</span></span></summary>" +
+      '<div class="disc-body"><form class="stack" id="exit-ping">' +
+        '<div class="row"><label class="field field-grow"><span class="label">Метод</span>' +
+          '<select class="select" id="ping-mode" name="mode">' + options + "</select></label>" +
+          '<label class="field field-grow"><span class="label">URL проверки</span>' +
+          '<input class="input" id="ping-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(p.url || "") + '" placeholder="https://cp.cloudflare.com/cdn-cgi/trace"></label>' +
+          '<label class="field"><span class="label">Таймаут</span>' +
+          '<input class="input" id="ping-timeout" name="timeout" autocomplete="off" spellcheck="false" value="' + esc(p.timeout || "4s") + '" placeholder="4s"></label></div>' +
+        '<div class="row"><label class="field field-grow"><span class="label">Listener проверки</span>' +
+          '<input class="input" id="ping-proxy" name="proxy" autocomplete="off" spellcheck="false" value="' + esc(p.proxy || "") + '" placeholder="http://127.0.0.1:17891"></label>' +
+          '<label class="field field-grow"><span class="label">Группа проверки</span>' +
+          '<input class="input" id="ping-group" name="group" autocomplete="off" spellcheck="false" value="' + esc(p.group || "probe") + '"></label></div>' +
+        '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") + ">Сохранить</button>" +
+          '<span class="hint">HTTP-режимы идут через отдельный listener probe, чтобы проверка не переключала рабочий выход. Без listener используется delay-эндпоинт контроллера (HEAD).</span></div>' +
+      "</form></div></details>";
   }
 
   function networkNow() {
     const e = state.exit;
     const open = uiOpen("network:now", true);
-    const meta = e && !e.error ? e.group + " · " + nodeCount((e.nodes || []).length) : "нет данных";
+    const meta = e && !e.error ? e.group + " · " + nodeCount((e.nodes || []).length) + (e.burned ? " · сгорело " + e.burned : "") : "нет данных";
     let body;
 
     if (!e) {
@@ -2249,27 +2271,46 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       body = '<div class="notice danger"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-error"/></svg>' +
         "<div><b>Контроллер не отвечает</b><div>" + esc(e.error) + "</div></div></div>";
     } else {
-      // 299 nodes in one grid is a wall; the filter keeps it navigable without
-      // hiding the full list behind another click.
       const q = (state.nodeQuery || "").trim().toLowerCase();
       const all = e.nodes || [];
-      const shown = q ? all.filter((n) => n.name.toLowerCase().includes(q)) : all;
-      const nodes = nodeGroups(shown).map(([source, list]) => nodeGroupBlock(source, list)).join("") ||
-        '<div class="hint">Ничего не найдено.</div>';
+      const shown = q ? all.filter((n) => n.name.toLowerCase().includes(q) || (n.sources || []).join(" ").toLowerCase().includes(q)) : all;
+      const burned = all.filter((n) => n.burned).map((n) => n.name);
+      const rows = shown.map((node, i) => exitRow(node, all.indexOf(node))).join("") ||
+        '<tr><td colspan="6" class="hint">Ничего не найдено.</td></tr>';
       body = '<div class="kv"><div class="kv-k">Сейчас</div><div class="kv-v mono">' + esc(e.now || "—") + "</div></div>" +
         '<div class="kv"><div class="kv-k">Дом</div><div class="kv-v mono">' + esc(e.home || "—") + "</div></div>" +
-        '<div class="row mt4"><button class="btn btn--outlined btn--sm" type="button" data-act="exit-probe"' +
+        '<div class="exit-toolbar mt4"><button class="btn btn--outlined btn--sm" type="button" data-act="exit-probe"' +
         (state.busy.has("exit") ? " disabled" : "") + ">Проверить все</button>" +
-        '<span class="hint">Пинг идёт через контроллер и занимает до 10 секунд.</span></div>' +
+        (burned.length ? '<button class="btn btn--text btn--sm" type="button" data-act="exit-reset" data-all="1"' + (state.busy.has("exit") ? " disabled" : "") + ">Вернуть сгоревшие (" + burned.length + ")</button>" : "") +
+        '<span class="hint">Порядок — как в селекторе: ротация идёт сверху вниз и пропускает сгоревшие.</span></div>' +
         '<div class="search mt4"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>' +
-        '<input class="input" id="node-search" type="search" placeholder="Фильтр по узлу" autocomplete="off" value="' + esc(state.nodeQuery || "") + '"></div>' +
+        '<input class="input" id="node-search" type="search" placeholder="Фильтр по узлу или подписке" autocomplete="off" value="' + esc(state.nodeQuery || "") + '"></div>' +
         '<div class="row tight"><span class="hint">' + (q ? fmt(shown.length) + " из " + fmt(all.length) : nodeCount(all.length)) + "</span></div>" +
-        '<div class="node-groups mt4">' + nodes + "</div>";
+        '<div class="table-wrap exit-scroll mt4"><table class="exit-table"><thead><tr>' +
+          '<th class="num">№</th><th>Узел</th><th>Подписка</th><th class="num">Задержка</th><th>Состояние</th><th></th>' +
+        "</tr></thead><tbody>" + rows + "</tbody></table></div>";
     }
 
     return '<details class="disc" id="exit-card" data-open-key="network:now"' + (open ? " open" : "") + ">" +
-      "<summary>" + chevron() + '<span class="disc-title">Сейчас</span>' +
+      "<summary>" + chevron() + '<span class="disc-title">Выходы</span>' +
         '<span class="disc-head-meta"><span class="hint">' + esc(meta) + "</span></span></summary>" +
+      '<div class="disc-body">' + body + "</div></details>";
+  }
+
+  function networkServer() {
+    const s = state.status || {};
+    if (s.mode !== "server") return "";
+    const url = s.client_url || "";
+    const body = (url
+      ? '<div class="kv"><div class="kv-k">URL для клиента</div><div class="kv-v mono">' + esc(url) + "</div></div>"
+      : '<div class="notice warn"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-info"/></svg><div><b>public_url не задан</b>' +
+        "<div>Клиент не узнает адрес из панели. Добавьте <span class=\"mono\">public_url</span> в конфиг демона.</div></div></div>") +
+      '<div class="kv"><div class="kv-k">Токен</div><div class="kv-v">' + (s.token_required ? "обязателен" : "не задан — сервер не поднимется") + "</div></div>" +
+      '<p class="hint mt3">В настройках плагина providermux-dsh укажите <b>Base URL</b> = ' + esc(url || "URL выше") +
+      " и тот же <b>Token</b>, что в конфиге демона. Плагин ходит на <span class=\"mono\">/v1/models</span> и <span class=\"mono\">/v1/chat/completions</span>.</p>";
+    return '<details class="disc" data-open-key="network:server">' +
+      "<summary>" + chevron() + '<span class="disc-title">Подключение клиента</span>' +
+        '<span class="disc-head-meta"><span class="hint">server</span></span></summary>' +
       '<div class="disc-body">' + body + "</div></details>";
   }
 
@@ -2399,7 +2440,7 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       ? "Селектор " + esc(e.group) + " · трафик идёт через него только у провайдеров, привязанных к этому транспорту"
       : "Куда уходит трафик и как собирается список узлов.";
     return pageHead("Сеть", lead) +
-      '<div class="net-list">' + networkNow() + networkSubs() + networkRefresh() + "</div>";
+      '<div class="net-list">' + networkServer() + networkNow() + networkPing() + networkSubs() + networkRefresh() + "</div>";
   }
 
   // ---------------------------------------------------------------- view: settings
@@ -2870,6 +2911,38 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       }
       return;
     }
+    if (act === "exit-burn") {
+      const name = el.dataset.name;
+      state.busy.add("exit");
+      render(true);
+      try {
+        await api("/_control/exit/burn", { body: { name, reason: "marked in the panel" } });
+        toast(name + ": помечен сгоревшим");
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("exit");
+        render(true);
+      }
+      return;
+    }
+    if (act === "exit-reset") {
+      state.busy.add("exit");
+      render(true);
+      try {
+        const all = el.dataset.all === "1";
+        await api("/_control/exit/reset", { body: all ? { all: true } : { name: el.dataset.name } });
+        toast(all ? "Записи о сгоревших узлах очищены" : el.dataset.name + ": запись очищена");
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("exit");
+        render(true);
+      }
+      return;
+    }
     if (act === "filter-provider") {
       state.providerFilter = el.dataset.provider;
       render(true);
@@ -2995,6 +3068,29 @@ dialog::backdrop { background: color-mix(in oklab, #000 55%, transparent); }
       return;
     }
 
+    if (form.matches("#exit-ping")) {
+      event.preventDefault();
+      const body = {
+        mode: $("#ping-mode").value,
+        url: ($("#ping-url").value || "").trim(),
+        timeout: ($("#ping-timeout").value || "").trim(),
+        proxy: ($("#ping-proxy").value || "").trim(),
+        group: ($("#ping-group").value || "").trim(),
+      };
+      state.busy.add("exit");
+      render(true);
+      try {
+        await api("/_control/exit/ping", { method: "PUT", body });
+        toast("Проверка узлов: " + body.mode + ", " + body.timeout);
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("exit");
+        render(true);
+      }
+      return;
+    }
     if (form.matches("#exit-schedule")) {
       event.preventDefault();
       const raw = ($("#exit-interval").value || "").trim();

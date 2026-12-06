@@ -194,10 +194,16 @@ func (f *Refresher) run(ctx context.Context) (Report, error) {
 		return Report{Nodes: nodesLine(string(out))}, err
 	}
 	// A reload keeps the selector's choice, and the node it names may be one the
-	// new profile no longer carries. The home is the first member, and coming
-	// back to it is what makes the next refusal the one that rotates.
-	if err := f.cfg.Rotator.Settle(ctx); err != nil {
-		return Report{Nodes: nodesLine(string(out))}, err
+	// new profile no longer carries. Choose the first live node from the new
+	// order instead of returning to DIRECT: the rebuilt list is sorted by the
+	// builder's measurement, and DIRECT is not a proxy exit.
+	if _, err := f.cfg.Rotator.Prime(ctx); err != nil {
+		// A rebuild that produced no live alternative is still a rebuilt list.
+		// The reload has already happened; failing here would report the run as
+		// broken while the panel's node table shows the new nodes.
+		if f.cfg.Log != nil {
+			f.cfg.Log.Warn("egress refresh: choosing an exit: %v", err)
+		}
 	}
 	f.readManifest(true)
 	return Report{Nodes: nodesLine(string(out))}, nil

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -49,9 +51,12 @@ type daemon struct {
 	// rotate asks the proxy controller for another exit address. nil means the
 	// deployment cannot change its exit.
 	rotate func(ctx context.Context) (string, error)
-	// settle returns the exit to its default. nil means there is no default to
-	// return to.
-	settle  func(ctx context.Context) error
+	// prime chooses the first live node at startup. nil means the deployment
+	// has no controller.
+	prime func(ctx context.Context) (string, error)
+	// burn records the node carrying traffic as spent. nil means burn decisions
+	// are not persisted.
+	burn    func(ctx context.Context, reason string) error
 	handler http.Handler
 }
 
@@ -163,12 +168,18 @@ func build(cfg *config.Config) (*daemon, error) {
 	// must not dial the controller's address out of its own configuration on
 	// every refusal.
 	if cfg.Rotation.Enabled() {
+		ledger, err := egress.OpenLedger(filepath.Join(cfg.Paths.StateDir, "egress.json"))
+		if err != nil {
+			return nil, err
+		}
 		rot, err := egress.NewRotator(egress.RotatorConfig{
 			Controller: cfg.Rotation.Controller,
 			Group:      cfg.Rotation.Group,
 			Secret:     cfg.Rotation.Secret,
 			ProbeURL:   cfg.Rotation.ProbeURL,
 			ProbeCount: cfg.Rotation.ProbeCount,
+			Ping:       cfg.Rotation.Ping(),
+			Ledger:     ledger,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("rotation: %w", err)
@@ -183,6 +194,14 @@ func build(cfg *config.Config) (*daemon, error) {
 			// would leave from the node the rotation was meant to abandon.
 			d.closeIdle()
 			return name, nil
+		}
+		d.prime = rot.Prime
+		d.burn = func(ctx context.Context, reason string) error {
+			if _, err := rot.BurnCurrent(ctx, reason); err != nil {
+				return err
+			}
+			d.closeIdle()
+			return nil
 		}
 		d.exit = &egress.Exit{Rotator: rot}
 		if cfg.Refresh.Enabled() {
@@ -206,15 +225,6 @@ func build(cfg *config.Config) (*daemon, error) {
 				return nil, fmt.Errorf("egress refresh: %w", err)
 			}
 			d.exit.Refresher = f
-		}
-		d.settle = func(ctx context.Context) error {
-			if err := rot.Settle(ctx); err != nil {
-				return err
-			}
-			// The same reason as above: the tunnels through the node are dead
-			// weight once the group is back on the direct exit.
-			d.closeIdle()
-			return nil
 		}
 	}
 
@@ -291,7 +301,7 @@ func (d *daemon) buildHandler() http.Handler {
 		// knows HOW to obtain one. Neither needs the other's configuration.
 		Retry:  gateway.RetryPolicy{Attempts: d.cfg.Retry.Attempts, Delay: d.cfg.Retry.Delay},
 		Rotate: d.rotate,
-		Settle: d.settle,
+		Burn:   d.burn,
 	}
 	gw.AllRoutes(root)
 
@@ -376,6 +386,29 @@ func (d *daemon) serve(ctx context.Context) error {
 		defer r.Stop()
 	}
 
+	// Choose a working exit before the first request. The controller starts
+	// with its first member, which proxprobe makes DIRECT: leaving it there
+	// would send provider traffic from the host's address while the panel
+	// shows a configured proxy. A failure is not fatal — the gateway still
+	// answers, and the next quota refusal asks for another node.
+	if d.prime != nil {
+		go func() {
+			pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			name, err := d.prime(pctx)
+			if err != nil {
+				if d.log != nil {
+					d.log.Warn("egress: choosing the first live exit: %v", err)
+				}
+				return
+			}
+			d.closeIdle()
+			if d.log != nil {
+				d.log.Info("egress: exit %q selected", name)
+			}
+		}()
+	}
+
 	// The rebuild of the exit's node list starts here, before the listener: a
 	// profile that was rebuilt by an earlier run is already loaded by the
 	// controller, and the interval is the one the file named. A failure is not
@@ -421,6 +454,16 @@ func (d *daemon) serve(ctx context.Context) error {
 	if d.log != nil {
 		d.log.Info("daemon started on %s, mode %s, transport %s, providers %d",
 			d.cfg.Listen.Val, d.cfg.Mode.Val, d.cfg.Transport.Val, d.providers.Len())
+		if d.cfg.Mode.Val == config.ModeServer {
+			switch {
+			case d.cfg.PublicURL.Val != "":
+				d.log.Info("server mode: point the dsh plugin at %s (provider base URL; token required)", d.cfg.PublicURL.Val)
+			case strings.HasPrefix(d.cfg.Listen.Val, "0.0.0.0:") || strings.HasPrefix(d.cfg.Listen.Val, "[::]:"):
+				d.log.Warn("server mode: listen is %s but public_url is empty; set public_url so clients know where to connect", d.cfg.Listen.Val)
+			default:
+				d.log.Info("server mode: point the dsh plugin at http://%s (token required)", d.cfg.Listen.Val)
+			}
+		}
 	}
 
 	errCh := make(chan error, 1)

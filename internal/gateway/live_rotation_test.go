@@ -111,10 +111,10 @@ func TestLiveQuotaRepeatRotatesTheExitAndComesHome(t *testing.T) {
 		proxied.(interface{ CloseIdleConnections() }).CloseIdleConnections()
 		return name, nil
 	}
-	settled := make(chan error, 1)
-	h.Settle = func(ctx context.Context) error {
-		err := rotator.Settle(ctx)
-		settled <- err
+	burned := make(chan string, 1)
+	h.Burn = func(ctx context.Context, reason string) error {
+		name, err := rotator.BurnCurrent(ctx, reason)
+		burned <- name
 		return err
 	}
 
@@ -129,9 +129,9 @@ func TestLiveQuotaRepeatRotatesTheExitAndComesHome(t *testing.T) {
 		t.Fatalf("the exit address did not move: %s", spent)
 	}
 	select {
-	case err := <-settled:
-		if err != nil {
-			t.Fatalf("settle: %v", err)
+	case name := <-burned:
+		if name == "" {
+			t.Fatal("the spent node was not named")
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the exit did not return to its default")

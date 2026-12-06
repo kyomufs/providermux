@@ -119,6 +119,51 @@ func TestATransportFailureIsRepeatedFromTheSameExit(t *testing.T) {
 	}
 }
 
+// TestATransportFailureMovesToAnotherExit — a dead path is repeated through
+// another node when rotation is configured, not from the same dead node.
+func TestATransportFailureMovesToAnotherExit(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("the test server cannot hijack")
+				return
+			}
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		streamHandler(w)
+	}))
+	defer upstream.Close()
+
+	h, _, _ := newTestHandler(t, upstream)
+	h.Retry = RetryPolicy{Attempts: 2, Delay: time.Millisecond}
+	addr := &switchingAddress{addr: "203.0.113.7"}
+	h.Addresses = addr
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		addr.set("198.51.100.9")
+		return "next", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := rotations.Load(); got != 1 {
+		t.Fatalf("rotations = %d, want 1", got)
+	}
+	if got := addr.Address(); got != "198.51.100.9" {
+		t.Fatalf("address = %q, want the rotated node", got)
+	}
+}
+
 // TestAQuotaRefusalIsRepeatedFromAnotherExit — the refusal that motivated the
 // policy: the allowance is spent per address, so the gateway leaves by another
 // one and repeats the same request.
@@ -362,10 +407,11 @@ func TestANodeSharingTheSpentAddressIsNotAnAnswer(t *testing.T) {
 	}
 }
 
-// TestTheExitReturnsToItsDefaultAfterAnAnswer — a rotation answers one refusal.
-// Once the answer has arrived, the exit goes back to its default: leaving it on
-// the node a refusal pushed it to is what kept a spent exit in use.
-func TestTheExitReturnsToItsDefaultAfterAnAnswer(t *testing.T) {
+// TestTheExitStaysOnTheNodeThatAnswered — a successful answer does not move a
+// working exit. Returning to DIRECT after every success would send the next
+// request from the host's own address, which is the opposite of what a proxy
+// deployment asks for.
+func TestTheExitStaysOnTheNodeThatAnswered(t *testing.T) {
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hits.Add(1) == 1 {
@@ -387,45 +433,13 @@ func TestTheExitReturnsToItsDefaultAfterAnAnswer(t *testing.T) {
 		addr.set("198.51.100.9")
 		return "some-other-node", nil
 	}
-	settled := make(chan struct{}, 1)
-	h.Settle = func(context.Context) error {
-		settled <- struct{}{}
-		return nil
-	}
 
 	rec := postChat(t, h, chatRequest)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	select {
-	case <-settled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the exit did not return to its default after the answer")
-	}
-}
-
-// TestTheExitStaysWhereItWasWithoutARotation — the return is a consequence of a
-// rotation, not housekeeping: an answer from the default exit must not move it.
-func TestTheExitStaysWhereItWasWithoutARotation(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		streamHandler(w)
-	}))
-	defer upstream.Close()
-
-	h, _, _ := newTestHandler(t, upstream)
-	settled := make(chan struct{}, 1)
-	h.Settle = func(context.Context) error {
-		settled <- struct{}{}
-		return nil
-	}
-
-	if rec := postChat(t, h, chatRequest); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	select {
-	case <-settled:
-		t.Fatal("the exit returned to its default without a rotation")
-	case <-time.After(50 * time.Millisecond):
+	if got := addr.Address(); got != "198.51.100.9" {
+		t.Fatalf("the exit moved back to %q after a successful answer", got)
 	}
 }
 

@@ -185,6 +185,24 @@ type RotationPolicy struct {
 	ProbeURL string
 	// ProbeCount is how many candidates are tried before a rotation gives up.
 	ProbeCount int
+	// PingMode is how liveness is measured: tcp, http-get or http-post.
+	PingMode string
+	// PingProxy is the listener that fronts the probe group. The controller's
+	// own delay endpoint only speaks HEAD, so GET and POST need a real proxy
+	// hop that does not disturb the live exit.
+	PingProxy string
+	// PingTimeout bounds one measurement.
+	PingTimeout time.Duration
+}
+
+// Ping returns the probe settings as the egress package expects them.
+func (p RotationPolicy) Ping() egress.Ping {
+	return egress.Ping{
+		Mode:    p.PingMode,
+		URL:     p.ProbeURL,
+		Timeout: p.PingTimeout,
+		Proxy:   p.PingProxy,
+	}
 }
 
 // Enabled reports whether rotation is configured.
@@ -244,6 +262,12 @@ type Config struct {
 	// credentials: the client authenticates WITH IT, while the gateway
 	// authenticates with the provider's key.
 	Token Value[string]
+	// PublicURL — the address clients should use in server mode.
+	//
+	// The listen address is often 0.0.0.0:8787, which is not something a remote
+	// client can dial. This is the URL printed in the log and shown in the
+	// panel for the client configuration.
+	PublicURL Value[string]
 
 	// --- providers and mechanisms ------------------------------------------
 
@@ -343,6 +367,7 @@ type Snapshot struct {
 	Mode                 string
 	Listen               string
 	Token                string
+	PublicURL            string
 	Credential           string
 	KeyRotation          string
 	Family               string
@@ -367,6 +392,7 @@ func (c *Config) Snapshot() Snapshot {
 		Mode:                 c.Mode.Val,
 		Listen:               c.Listen.Val,
 		Token:                c.Token.Val,
+		PublicURL:            c.PublicURL.Val,
 		Credential:           c.Credential.Val,
 		KeyRotation:          c.KeyRotation.Val,
 		Family:               c.Family.Val,
@@ -667,7 +693,13 @@ func Default() *Config {
 	c.IdleTimeout.Set(DefaultIdleTimeout, SourceDefault)
 	c.ReasoningIdleTimeout.Set(DefaultReasoningIdleTimeout, SourceDefault)
 	c.Retry = RetryPolicy{Attempts: DefaultRetryAttempts, Delay: DefaultRetryDelay}
-	c.Rotation = RotationPolicy{ProbeURL: egress.DefaultURL, ProbeCount: DefaultProbeCount}
+	c.Rotation = RotationPolicy{
+		ProbeURL:    egress.DefaultURL,
+		ProbeCount:  DefaultProbeCount,
+		PingMode:    egress.DefaultPingMode,
+		PingProxy:   egress.DefaultPingProxy,
+		PingTimeout: egress.DefaultPingTimeout,
+	}
 	c.Refresh = RefreshPolicy{Interval: DefaultRefreshInterval, Command: DefaultRefreshCommand, Check: DefaultRefreshCheck}
 	return c
 }
@@ -748,6 +780,7 @@ type fileShape struct {
 	Mode                 *string                   `json:"mode"`
 	Listen               *string                   `json:"listen"`
 	Token                *string                   `json:"token"`
+	PublicURL            *string                   `json:"public_url"`
 	Transport            *string                   `json:"transport"`
 	TransportSettings    map[string]any            `json:"transport_settings"`
 	Upstream             *string                   `json:"upstream"`
@@ -774,12 +807,15 @@ type retryShape struct {
 
 // rotationShape is the file form of RotationPolicy.
 type rotationShape struct {
-	Controller *string `json:"controller"`
-	Group      *string `json:"group"`
-	Transport  *string `json:"transport"`
-	Secret     *string `json:"secret"`
-	ProbeURL   *string `json:"probe_url"`
-	ProbeCount *int    `json:"probe_count"`
+	Controller  *string `json:"controller"`
+	Group       *string `json:"group"`
+	Transport   *string `json:"transport"`
+	Secret      *string `json:"secret"`
+	ProbeURL    *string `json:"probe_url"`
+	ProbeCount  *int    `json:"probe_count"`
+	Ping        *string `json:"ping"`
+	PingProxy   *string `json:"ping_proxy"`
+	PingTimeout *string `json:"ping_timeout"`
 }
 
 // refreshShape is the file form of RefreshPolicy.
@@ -827,6 +863,9 @@ func (c *Config) applyFile(path string) error {
 	}
 	if shape.Token != nil {
 		c.Token.Set(*shape.Token, SourceFile)
+	}
+	if shape.PublicURL != nil {
+		c.PublicURL.Set(*shape.PublicURL, SourceFile)
 	}
 	if shape.Transport != nil {
 		c.Transport.Set(*shape.Transport, SourceFile)
@@ -912,6 +951,19 @@ func (c *Config) applyFile(path string) error {
 		if r.ProbeCount != nil {
 			c.Rotation.ProbeCount = *r.ProbeCount
 		}
+		if r.Ping != nil {
+			c.Rotation.PingMode = *r.Ping
+		}
+		if r.PingProxy != nil {
+			c.Rotation.PingProxy = *r.PingProxy
+		}
+		if r.PingTimeout != nil {
+			d, err := time.ParseDuration(*r.PingTimeout)
+			if err != nil {
+				return fmt.Errorf("config: rotation.ping_timeout: %w", err)
+			}
+			c.Rotation.PingTimeout = d
+		}
 	}
 
 	for _, d := range []struct {
@@ -942,6 +994,7 @@ func (c *Config) applyFile(path string) error {
 const (
 	EnvMode      = "PROVIDERMUX_MODE"
 	EnvListen    = "PROVIDERMUX_LISTEN"
+	EnvPublicURL = "PROVIDERMUX_PUBLIC_URL"
 	EnvToken     = "PROVIDERMUX_TOKEN"
 	EnvTransport = "PROVIDERMUX_TRANSPORT"
 	EnvUpstream  = "PROVIDERMUX_UPSTREAM"
@@ -995,6 +1048,7 @@ func (c *Config) applyEnv() error {
 	}{
 		{EnvMode, &c.Mode},
 		{EnvListen, &c.Listen},
+		{EnvPublicURL, &c.PublicURL},
 		{EnvToken, &c.Token},
 		{EnvTransport, &c.Transport},
 		{EnvUpstream, &c.Upstream},
@@ -1239,6 +1293,9 @@ func (c *Config) Validate() error {
 		}
 		if strings.TrimSpace(c.Rotation.ProbeURL) == "" {
 			return fmt.Errorf("config: rotation.probe_url must not be empty")
+		}
+		if err := c.Rotation.Ping().Validate(); err != nil {
+			return fmt.Errorf("config: %w", err)
 		}
 		// Rotation on its own changes nothing: the exit is chosen per attempt,
 		// and with one attempt there is no second attempt to choose it for.

@@ -22,6 +22,11 @@ type Status struct {
 	Mode string `json:"mode"`
 	// Listen — the listen address.
 	Listen string `json:"listen"`
+	// ClientURL — the address a client should use in server mode. Empty in
+	// local mode and when the deployment did not name one.
+	ClientURL string `json:"client_url,omitempty"`
+	// TokenRequired — whether /v1 and /_control require a bearer token.
+	TokenRequired bool `json:"token_required"`
 	// UptimeSeconds — how long the daemon has been running.
 	UptimeSeconds int64 `json:"uptime_seconds"`
 	// Providers — the providers with their model and key counts.
@@ -80,6 +85,13 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		snap := h.Config.Snapshot()
 		st.Mode = snap.Mode
 		st.Listen = snap.Listen
+		if snap.Mode == config.ModeServer {
+			st.TokenRequired = snap.Token != ""
+			st.ClientURL = snap.PublicURL
+			if st.ClientURL == "" && snap.Listen != "" && !strings.HasPrefix(snap.Listen, "0.0.0.0:") && !strings.HasPrefix(snap.Listen, "[::]:") {
+				st.ClientURL = "http://" + snap.Listen
+			}
+		}
 	}
 	if !h.StartTime.IsZero() {
 		st.UptimeSeconds = int64(time.Since(h.StartTime).Seconds())

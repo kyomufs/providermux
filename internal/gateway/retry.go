@@ -40,11 +40,6 @@ func (p RetryPolicy) attempts() int {
 // request.
 const rotationRefreshTimeout = 5 * time.Second
 
-// settleTimeout bounds the return to the default exit. It runs after the
-// client has its answer, so it may outlive the request; it may not outlive the
-// process's patience with a controller.
-const settleTimeout = 5 * time.Second
-
 // rotationTries bounds how many nodes one rotation walks through.
 //
 // A NODE IS NOT AN ADDRESS, and this is measured, not supposed: three different
@@ -74,6 +69,29 @@ func (h *Handler) backoff(ctx context.Context, failed int) bool {
 	}
 }
 
+// rotateAfterTransport moves the exit after the path itself failed.
+//
+// A connection error is the one other failure the client cannot fix: the
+// provider never answered, so the request may be sent again, and a dead proxy
+// node is the likely reason a deployment that normally works stopped. The node
+// is not burned — a timeout is not a spent quota — and a rotation that finds
+// nothing live leaves the caller to retry the same exit.
+func (h *Handler) rotateAfterTransport(ctx context.Context, id provider.ID) bool {
+	if h.Rotate == nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, rotationRefreshTimeout)
+	defer cancel()
+	next, err := h.Rotate(cctx)
+	if err != nil {
+		h.warn("egress: rotating after a transport failure: %v", err)
+		return false
+	}
+	h.refreshAddressFor(id)
+	h.warn("egress: transport failure, moved to %q", next)
+	return true
+}
+
 // rotateAfterQuota asks for a different exit address and reports whether the
 // request may be repeated.
 //
@@ -89,6 +107,15 @@ func (h *Handler) backoff(ctx context.Context, failed int) bool {
 func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent string, failure provider.Failure) bool {
 	if h.Rotate == nil || !failure.QuotaRejected {
 		return false
+	}
+	// The node that answered the refusal is spent. Record that before asking
+	// for a replacement: a rotation that fails to find a live node must not
+	// leave the spent one looking healthy to the next request, and the decision
+	// has to survive a restart.
+	if h.Burn != nil {
+		if err := h.Burn(ctx, "provider quota exhausted"); err != nil {
+			h.warn("egress: recording the spent node: %v", err)
+		}
 	}
 	for try := 1; try <= rotationTries; try++ {
 		name, err := h.Rotate(ctx)
@@ -151,28 +178,4 @@ func retryableRefusal(f provider.Failure) bool {
 		return true
 	}
 	return false
-}
-
-// settleAfterSuccess returns the exit to its default once an answer has
-// arrived on a rotated one.
-//
-// WHY AFTER THE ANSWER AND NOT BEFORE THE NEXT REQUEST. The client's bytes are
-// already on their way out when this runs, so the return costs the client
-// nothing; doing it before a request would spend a rotation on a guess. The
-// call is detached and bounded: a controller that is slow, or that refuses, is
-// a reason to log, never a reason to fail an answer that already arrived.
-func (h *Handler) settleAfterSuccess() {
-	if h.Settle == nil {
-		return
-	}
-	settle := h.Settle
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
-		defer cancel()
-		if err := settle(ctx); err != nil {
-			h.warn("egress: the exit did not return to its default: %v", err)
-			return
-		}
-		h.warn("egress: the exit returned to its default after an answer")
-	}()
 }
