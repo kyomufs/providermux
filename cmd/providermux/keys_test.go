@@ -231,6 +231,54 @@ func TestAddThatCannotBeWrittenIsNotReportedAsAdded(t *testing.T) {
 	}
 }
 
+// TestRemovedSectionKeysLeaveTheConfiguration.
+//
+// A key can come from the section fields rather than settings.keys, and the
+// environment is the normal place for it. Filtering only the list left the
+// `api_key_env` reference in place, so the panel reported removal and the key
+// was back after the next restart. The reference, not the secret itself, is what
+// the configuration owns.
+func TestRemovedSectionKeysLeaveTheConfiguration(t *testing.T) {
+	t.Setenv("PROVIDERMUX_TEST_ANTIGRAVITY_KEY", "env-token")
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeDoc(t, path, map[string]any{
+		"providers": map[string]any{
+			"antigravity": map[string]any{
+				"type":        "antigravity",
+				"api_key":     "inline-token",
+				"api_key_env": "PROVIDERMUX_TEST_ANTIGRAVITY_KEY",
+			},
+		},
+	})
+
+	reg := &keyRegistry{
+		byProvider: map[provider.ID]*capability.KeyRotation{"antigravity": newRotation(t, "inline-token", "env-token")},
+		path:       path,
+	}
+
+	if !reg.RemoveFingerprint("antigravity", capability.Fingerprint("inline-token")) {
+		t.Fatal("RemoveFingerprint did not find the inline key")
+	}
+	section := storedSection(t, path, "antigravity")
+	if _, ok := section["api_key"]; ok {
+		t.Fatal("api_key stayed in the configuration after its removal")
+	}
+	if section["api_key_env"] != "PROVIDERMUX_TEST_ANTIGRAVITY_KEY" {
+		t.Fatalf("api_key_env = %v, want the unrelated environment reference kept", section["api_key_env"])
+	}
+
+	if !reg.RemoveFingerprint("antigravity", capability.Fingerprint("env-token")) {
+		t.Fatal("RemoveFingerprint did not find the environment key")
+	}
+	section = storedSection(t, path, "antigravity")
+	if _, ok := section["api_key_env"]; ok {
+		t.Fatal("api_key_env stayed in the configuration, so the removed key would return at restart")
+	}
+	if keys := reg.Keys("antigravity"); len(keys) != 0 {
+		t.Fatalf("keys after both removals = %v, want an empty pool", keys)
+	}
+}
+
 // writeDoc writes a configuration document.
 func writeDoc(t *testing.T, path string, doc map[string]any) {
 	t.Helper()
@@ -241,6 +289,22 @@ func writeDoc(t *testing.T, path string, doc map[string]any) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("write the document: %v", err)
 	}
+}
+
+// storedSection reads a provider section back from the file.
+func storedSection(t *testing.T, path, id string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	providers, _ := doc["providers"].(map[string]any)
+	section, _ := providers[id].(map[string]any)
+	return section
 }
 
 // storedKeys reads settings.keys back from the file.

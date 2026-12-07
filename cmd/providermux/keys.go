@@ -362,25 +362,41 @@ func (r *keyRegistry) persistAdded(id provider.ID, key string) error {
 //
 // By fingerprint rather than by equality: the operator hands back what the panel
 // showed, and the panel shows fingerprints.
+//
+// THE SECTION FIELDS COUNT TOO. A provider may take its key from `api_key` or
+// from the variable named by `api_key_env`, and such a key never appears in
+// settings.keys. Removing only the list made the panel report success while the
+// key returned at the next start — the pool was rebuilt from the field the write
+// never touched. Dropping the reference, not the secret in the environment,
+// keeps the file's ownership intact and still makes the removal survive a
+// restart.
 func (r *keyRegistry) persistRemoved(id provider.ID, fp string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	return editConfigDoc(r.path, func(doc map[string]any) error {
-		settings := providerSettings(doc, string(id))
-		list, _ := settings["keys"].([]any)
-		kept := make([]any, 0, len(list))
-		for _, v := range list {
-			if s, ok := v.(string); ok && fingerprint(s) == fp {
-				continue
+		section := providerSection(doc, string(id))
+		if settings, ok := section["settings"].(map[string]any); ok {
+			list, _ := settings["keys"].([]any)
+			kept := make([]any, 0, len(list))
+			for _, v := range list {
+				if s, ok := v.(string); ok && fingerprint(s) == fp {
+					continue
+				}
+				kept = append(kept, v)
 			}
-			kept = append(kept, v)
+			if len(kept) == 0 {
+				delete(settings, "keys")
+			} else {
+				settings["keys"] = kept
+			}
 		}
-		if len(kept) == 0 {
-			delete(settings, "keys")
-			return nil
+		if key, _ := section["api_key"].(string); key != "" && fingerprint(key) == fp {
+			delete(section, "api_key")
 		}
-		settings["keys"] = kept
+		if name, _ := section["api_key_env"].(string); name != "" && fingerprint(os.Getenv(name)) == fp {
+			delete(section, "api_key_env")
+		}
 		return nil
 	})
 }
@@ -389,6 +405,17 @@ func (r *keyRegistry) persistRemoved(id provider.ID, fp string) error {
 // path on the way. It edits the document in place, so the caller has only to
 // fill in the field it came for.
 func providerSettings(doc map[string]any, id string) map[string]any {
+	section := providerSection(doc, id)
+	settings, _ := section["settings"].(map[string]any)
+	if settings == nil {
+		settings = map[string]any{}
+		section["settings"] = settings
+	}
+	return settings
+}
+
+// providerSection returns a provider section, creating it when absent.
+func providerSection(doc map[string]any, id string) map[string]any {
 	providers, _ := doc["providers"].(map[string]any)
 	if providers == nil {
 		providers = map[string]any{}
@@ -399,12 +426,7 @@ func providerSettings(doc map[string]any, id string) map[string]any {
 		section = map[string]any{}
 		providers[id] = section
 	}
-	settings, _ := section["settings"].(map[string]any)
-	if settings == nil {
-		settings = map[string]any{}
-		section["settings"] = settings
-	}
-	return settings
+	return section
 }
 
 // warnf reports a failed write where the daemon's log is available.

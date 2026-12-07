@@ -2662,7 +2662,10 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
     const st = state.stats;
     if (!st) return pageHead("Статистика", "Запросы по дням, моделям, провайдерам и адресам выхода.") + '<div class="hint">Загрузка…</div>';
     const days = st.days || [];
-    const today = st.today || days[0] || {};
+    // `today` is the day KEY, not a day object. Treating it as the object made
+    // every summary card read undefined through the string and print zeros,
+    // while the table below showed the real counters.
+    const today = days.find((d) => d.day === st.today) || days[0] || {};
     const rows = days.map((d) => {
       const total = statsTotal(d);
       const selected = state.statsDay === d.day ? " selected" : "";
