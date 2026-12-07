@@ -147,6 +147,15 @@ type Handler struct {
 	// enough that it is asked for explicitly.
 	Retry RetryPolicy
 
+	// QuotaWalk bounds how long one request may keep changing exits after the
+	// free lane refuses it for a spent allowance.
+	//
+	// The pool is not the only budget: every hop pays a proxy handshake and an
+	// address probe, and a pool whose free allowance is spent answers the same
+	// 429 from every node. Walking all of them turns a refusal the client could
+	// show in a second into minutes of silence. Zero uses defaultQuotaWalk.
+	QuotaWalk time.Duration
+
 	// Rotate asks for a different exit address and reports the one chosen.
 	//
 	// nil means the exit cannot be changed, and then a quota refusal is passed
@@ -653,6 +662,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		limit = maxProxyHops
 	}
 
+	// quotaStart is when this request met its first spent allowance. The walk
+	// is bounded from that moment, not from the first byte of the request: a
+	// slow provider that answers 200 does not pay for a pool that is exhausted.
+	var quotaStart time.Time
+
 	for attempt := 1; ; attempt++ {
 		// The egress address is read per attempt, not per request: a rotation
 		// between two attempts IS a change of this value, and the lanes a
@@ -824,8 +838,26 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		// two minutes and answered the same address again a minute later. A new
 		// exit alone does not answer that, and neither does a wait alone — the
 		// exit whose day is spent stays spent.
-		if attempt < limit && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.rotateAfterQuota(r.Context(), p.ID(), address, failure) && h.backoff(r.Context(), attempt) {
-			continue
+		//
+		// The walk is bounded in TIME, not only in hops. Every hop pays a proxy
+		// handshake and an address probe; a pool whose free allowance is spent
+		// answers the same 429 from every node, and the client must receive that
+		// refusal instead of waiting through the whole pool.
+		if failure.QuotaRejected && quotaStart.IsZero() {
+			quotaStart = time.Now()
+		}
+		if attempt < limit && failure.QuotaRejected && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) {
+			left := h.quotaWalkBudget() - time.Since(quotaStart)
+			if left > 0 {
+				walkCtx, cancel := context.WithTimeout(r.Context(), left)
+				rotated := h.rotateAfterQuota(walkCtx, p.ID(), address, failure)
+				cancel()
+				if rotated && h.backoff(r.Context(), attempt) {
+					continue
+				}
+			} else {
+				h.warn("provider %q: quota walk budget spent after %d attempts; returning the refusal", p.ID(), attempt)
+			}
 		}
 
 		// A refusal is about an address as much as it is about a key: the free
@@ -1211,6 +1243,24 @@ func (h *Handler) directMode(id provider.ID) bool {
 // on its own. This is only a guard against a controller that keeps naming the
 // same address, which would otherwise turn the loop into an infinite one.
 const maxProxyHops = 512
+
+// defaultQuotaWalk is how long a request may spend looking for an exit whose
+// free allowance is not spent.
+//
+// Measured on 2026-12-07: a pool of 142 live nodes answered 429
+// FreeUsageLimitError from every one of them, at roughly three seconds per hop.
+// The client's request was still silent after 114 seconds and was aborted by
+// the user. Twenty seconds covers a useful handful of hops and still ends in
+// the provider's own refusal instead of a hang.
+const defaultQuotaWalk = 20 * time.Second
+
+// quotaWalkBudget is the effective bound, including the deployment override.
+func (h *Handler) quotaWalkBudget() time.Duration {
+	if h.QuotaWalk > 0 {
+		return h.QuotaWalk
+	}
+	return defaultQuotaWalk
+}
 
 // rotationAllowed reports whether Rotate moves the exit this provider uses.
 func (h *Handler) rotationAllowed(id provider.ID) bool {

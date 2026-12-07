@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -662,5 +663,49 @@ func TestDirectModeDoesNotHopOffADeadServer(t *testing.T) {
 	}
 	if got := rotations.Load(); got != 0 {
 		t.Fatalf("rotations = %d, want 0", got)
+	}
+}
+
+// TestTheQuotaWalkIsBoundedInTime — a pool whose allowance is spent answers 429
+// from every node. The client must receive that refusal after a bounded walk,
+// not after the gateway has visited all 142 exits.
+func TestTheQuotaWalkIsBoundedInTime(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, quotaBody)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 1, Delay: time.Millisecond}
+	h.Proxy = func() bool { return true }
+	h.QuotaWalk = 25 * time.Millisecond
+	addr := &switchingAddress{addr: "203.0.113.7"}
+	h.Addresses = addr
+	h.Rotate = func(context.Context) (string, error) {
+		n := rotations.Add(1)
+		addr.set(fmt.Sprintf("198.51.100.%d", n))
+		return fmt.Sprintf("node-%d", n), nil
+	}
+
+	start := time.Now()
+	rec := postChat(t, h, chatRequest)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != quotaBody {
+		t.Fatalf("the refusal was repackaged: %q", rec.Body.String())
+	}
+	if got := hits.Load(); got < 2 {
+		t.Fatalf("upstream hits = %d, want at least 2", got)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("the walk took %s, want a bounded refusal", elapsed)
 	}
 }
