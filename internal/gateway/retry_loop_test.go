@@ -408,6 +408,50 @@ func TestANodeSharingTheSpentAddressIsNotAnAnswer(t *testing.T) {
 	}
 }
 
+// TestARotationWalksPastNodesThatShareTheSpentAddress — the pool is not a set of
+// addresses. Three nodes behind one NAT answer from one address, and a fourth
+// node that does move is the first useful answer. The walk must reach it instead
+// of spending its bounded tries on the cluster and returning the refusal.
+func TestARotationWalksPastNodesThatShareTheSpentAddress(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("content-type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, quotaBody)
+			return
+		}
+		streamHandler(w)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 3, Delay: time.Millisecond}
+
+	const spent = "79.127.185.8"
+	addr := &switchingAddress{addr: spent}
+	h.Addresses = addr
+	h.Rotate = func(context.Context) (string, error) {
+		n := rotations.Add(1)
+		if n == 4 {
+			addr.set("138.199.2.138")
+		}
+		return fmt.Sprintf("node-%d", n), nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("upstream hits = %d, want 2: the request must repeat from the moved address", got)
+	}
+	if got := rotations.Load(); got != 4 {
+		t.Fatalf("rotations = %d, want 4: three shared addresses and the one that moved", got)
+	}
+}
+
 // TestTheExitStaysOnTheNodeThatAnswered — a successful answer does not move a
 // working exit. Returning to DIRECT after every success would send the next
 // request from the host's own address, which is the opposite of what a proxy

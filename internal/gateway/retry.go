@@ -49,7 +49,12 @@ const rotationRefreshTimeout = 5 * time.Second
 // the exit has not moved. The bound exists because every try costs the client a
 // probe, and an exit that refuses to move at all must end in a verbatim refusal
 // rather than in a hang.
-const rotationTries = 3
+//
+// Three was too small for real pools: on 2026-12-07, three consecutive nodes
+// (Cambodia, Paraguay, Myanmar) all left from 79.127.185.8, and a fourth node
+// that did move was never tried. Sixteen covers a cluster behind one NAT while
+// the request's own QuotaWalk deadline still bounds the total wait.
+const rotationTries = 16
 
 // backoff waits before repeating a request that just failed, and reports
 // whether the client is still there. A client that has gone away cancels the
@@ -124,6 +129,10 @@ func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent st
 		}
 	}
 	for try := 1; try <= rotationTries; try++ {
+		if err := ctx.Err(); err != nil {
+			h.warn("egress: rotation after a quota refusal stopped: %v", err)
+			return false
+		}
 		name, err := h.Rotate(ctx)
 		if err != nil {
 			h.warn("egress: rotation after a quota refusal: %v", err)
