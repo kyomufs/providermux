@@ -379,7 +379,11 @@ fi
 
 # --- proof -----------------------------------------------------------------
 
-if [ -x "$repo_dir/scripts/smoke-egress.sh" ]; then
+# A stack that was not started cannot answer; the smoke check would report the
+# absence as a failure of the install. Print the command instead.
+if [ "$start" -eq 0 ]; then
+	say "smoke skipped: nothing was started; run scripts/smoke-egress.sh after starting"
+elif [ -x "$repo_dir/scripts/smoke-egress.sh" ]; then
 	if [ -n "$token" ]; then
 		"$repo_dir/scripts/smoke-egress.sh" --token "$token" || die "the smoke check failed"
 	else
