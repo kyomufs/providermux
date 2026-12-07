@@ -34,7 +34,7 @@ CGO_ENABLED=0 go test ./... -count=1
 # Версия берётся из последнего коммита, поэтому воспроизводима.
 CGO_ENABLED=0 go build \
   -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" \
-  -o ~/.local/bin/providermux ./cmd/providermux
+  -o /tmp/providermux ./cmd/providermux
 
 # 4. Живая проверка — «собралось» не доказательство
 /tmp/providermux up --listen 127.0.0.1:8795 &
@@ -48,31 +48,34 @@ git status --short               # осмотреть, что попадает �
 git diff --cached --stat
 ```
 
-### Где лежит установленный бинарь
+### Где живёт тестовый бинарь
 
-`~/.local/bin/providermux` — и он на `PATH`. После каждой сборки его надо
-обновлять: иначе CLI останется прежним, а запущенный демон — новым, и это
-запутает при первой же отладке.
-
-### Демон запускает тот бинарь, который собран
-
-Сборка сама по себе не меняет то, что обслуживает порт: процесс стартовал со
-старым файлом и переживёт сборку. Поэтому перезапуск — часть цикла, сразу после
-сборки, без напоминаний:
+`/tmp/providermux` — тестовая сборка. Она не попадает в `PATH`, не переживает
+перезагрузку и не должна попадать в юнит. Живая проверка идёт только на
+отдельном порту 8795 и не трогает рабочий демон на 8787:
 
 ```sh
-systemctl --user restart providermux
-sleep 2
-systemctl --user show providermux -p MainPID -p ExecStart | head -2
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8787/v1/models   # 200
+/tmp/providermux up --listen 127.0.0.1:8795 &
+sleep 1
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8795/v1/models   # 200
+curl -s http://127.0.0.1:8795/_control/status | head -c 120
 ```
 
-Юнит пишет home-manager, и на диске это симлинк в store: править его нельзя —
-следующая активация вернёт своё. `ExecStart` на `~/.local/bin/providermux`
-переопределён drop-in'ом
-`~/.config/systemd/user/providermux.service.d/10-local-binary.conf`, который
-home-manager не трогает. Если демон после перезапуска всё ещё показывает
-store-путь — drop-in пропал, и это надо чинить, а не мириться.
+### Постоянная установка
+
+Продовый демон запускает Nix-пакет из закоммиченного ревиза, а не локальную
+сборку. Источник версии — пин в
+`/home/kyomufs/.config/nixos-config/pkgs/providermux/package.nix`; после нового
+коммита пин поднимается `tools/pkgs-bump`, конфиг коммитится и деплоится
+`nixos-rebuild switch`. Копировать бинарь в `~/.local/bin` и прописывать его в
+`ExecStart` запрещено: такой drop-in — дефект, а не способ деплоя.
+
+После `switch` проверять, что юнит смотрит в store:
+
+```sh
+systemctl --user show providermux -p ExecStart | head -2
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8787/v1/models   # 200
+```
 
 Коммит и пуш:
 
@@ -132,9 +135,9 @@ docs: describe the provider axes
 изменений, затрагивающих провод или поверхности, — **живая проверка**:
 
 ```sh
-/tmp/providermux up &
-curl -s http://127.0.0.1:8787/_control/status
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8787/v1/models
+/tmp/providermux up --listen 127.0.0.1:8795 &
+curl -s http://127.0.0.1:8795/_control/status
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8795/v1/models
 ```
 
 Измеренный факт важнее рассуждения о нём. В этом репозитории живой прогон уже
