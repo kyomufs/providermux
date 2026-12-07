@@ -60,15 +60,15 @@ func (s *stubKeys) AddKey(id provider.ID, key string) bool {
 	return true
 }
 
-func (s *stubKeys) RemoveFingerprint(id provider.ID, fingerprint string) bool {
+func (s *stubKeys) RemoveFingerprint(id provider.ID, fingerprint string) (bool, error) {
 	want := strings.TrimPrefix(fingerprint, "fp-")
 	for i, k := range s.keys[id] {
 		if k == want {
 			s.keys[id] = append(s.keys[id][:i], s.keys[id][i+1:]...)
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // FindKey mirrors the pool's selector rules for the checks: raw key first, then

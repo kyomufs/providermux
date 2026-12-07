@@ -193,7 +193,11 @@ type KeyRotationRegistry interface {
 	// AddKey adds a key and reports whether it was new.
 	AddKey(id provider.ID, key string) bool
 	// RemoveFingerprint removes a key by fingerprint.
-	RemoveFingerprint(id provider.ID, fingerprint string) bool
+	//
+	// An error means the removal was refused before the pool or the
+	// configuration changed — removing the last key of an account credential
+	// would leave a configuration the daemon cannot start with.
+	RemoveFingerprint(id provider.ID, fingerprint string) (bool, error)
 	// FindKey resolves a pool selector — key, fingerprint or one-based
 	// position — the way the request path would.
 	//

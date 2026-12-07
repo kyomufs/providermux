@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -308,31 +309,31 @@ func (r *keyRegistry) AddKey(id provider.ID, key string) bool {
 // Removal goes by fingerprint: the remover is not obliged to know the secret —
 // what the reference showed is enough for it. The file is edited by the same
 // rule, or the key would return at the next start.
-func (r *keyRegistry) RemoveFingerprint(id provider.ID, fp string) bool {
+func (r *keyRegistry) RemoveFingerprint(id provider.ID, fp string) (bool, error) {
 	kr, ok := r.byProvider[id]
 	if !ok {
-		return false
+		return false, nil
 	}
 	for _, k := range kr.KeysSnapshot() {
 		if fingerprint(k) != fp {
 			continue
 		}
 		if !kr.Remove(k) {
-			return false
+			return false, nil
 		}
 		if r.path == "" {
-			return true
+			return true, nil
 		}
 		if err := r.persistRemoved(id, fp); err != nil {
 			// Put back: the pool and the file must not disagree, or the key
 			// returns at the next restart and the panel says it was removed.
 			kr.Add(k)
 			r.warnf("key %s for %q removed in memory only, %s unchanged: %v", fp, id, r.path, err)
-			return false
+			return false, err
 		}
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 // persistAdded appends a key to providers.<id>.settings.keys.
@@ -375,6 +376,9 @@ func (r *keyRegistry) persistRemoved(id provider.ID, fp string) error {
 	defer r.mu.Unlock()
 
 	return editConfigDoc(r.path, func(doc map[string]any) error {
+		if err := refuseLastAccountKey(doc, string(id), fp); err != nil {
+			return err
+		}
 		section := providerSection(doc, string(id))
 		if settings, ok := section["settings"].(map[string]any); ok {
 			list, _ := settings["keys"].([]any)
@@ -399,6 +403,58 @@ func (r *keyRegistry) persistRemoved(id provider.ID, fp string) error {
 		}
 		return nil
 	})
+}
+
+// refuseLastAccountKey keeps the panel from deleting the key the deployment
+// needs to start.
+//
+// The configuration check refuses `credential: account` without any key, and it
+// runs at load. Removing the last one through the panel used to succeed while
+// the daemon was running, then the next restart failed: the operator saw a
+// successful deletion and an outage. The removal is refused instead, before
+// either the pool or the file changes.
+func refuseLastAccountKey(doc map[string]any, id, fp string) error {
+	providers, _ := doc["providers"].(map[string]any)
+	section, _ := providers[id].(map[string]any)
+	if section == nil {
+		return nil
+	}
+	if enabled, ok := section["enabled"].(bool); ok && !enabled {
+		return nil
+	}
+	credential, _ := section["credential"].(string)
+	if credential == "" {
+		credential, _ = doc["credential"].(string)
+	}
+	if credential == "" {
+		credential = "anonymous"
+	}
+	if credential != "account" {
+		return nil
+	}
+
+	remaining := 0
+	if key, _ := section["api_key"].(string); strings.TrimSpace(key) != "" && fingerprint(key) != fp {
+		remaining++
+	}
+	if name, _ := section["api_key_env"].(string); name != "" {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" && fingerprint(v) != fp {
+			remaining++
+		}
+	}
+	if settings, ok := section["settings"].(map[string]any); ok {
+		if list, ok := settings["keys"].([]any); ok {
+			for _, v := range list {
+				if s, ok := v.(string); ok && fingerprint(s) != fp {
+					remaining++
+				}
+			}
+		}
+	}
+	if remaining == 0 {
+		return fmt.Errorf("config: provider %q: removing the last key would leave credential %q without one; add a replacement or disable the provider first", id, credential)
+	}
+	return nil
 }
 
 // providerSettings returns the settings map of a provider section, creating the

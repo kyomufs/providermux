@@ -195,8 +195,8 @@ func TestRemovedKeyLeavesTheConfiguration(t *testing.T) {
 		path:       path,
 	}
 
-	if !reg.RemoveFingerprint("antigravity", capability.Fingerprint("first-token")) {
-		t.Fatal("RemoveFingerprint did not find the key")
+	if removed, err := reg.RemoveFingerprint("antigravity", capability.Fingerprint("first-token")); err != nil || !removed {
+		t.Fatalf("RemoveFingerprint = %t, %v; want the key removed", removed, err)
 	}
 	stored := storedKeys(t, path, "antigravity")
 	if len(stored) != 1 || stored[0] != "second-token" {
@@ -245,19 +245,21 @@ func TestRemovedSectionKeysLeaveTheConfiguration(t *testing.T) {
 		"providers": map[string]any{
 			"antigravity": map[string]any{
 				"type":        "antigravity",
+				"credential":  "account",
 				"api_key":     "inline-token",
 				"api_key_env": "PROVIDERMUX_TEST_ANTIGRAVITY_KEY",
+				"settings":    map[string]any{"keys": []any{"survivor-token"}},
 			},
 		},
 	})
 
 	reg := &keyRegistry{
-		byProvider: map[provider.ID]*capability.KeyRotation{"antigravity": newRotation(t, "inline-token", "env-token")},
+		byProvider: map[provider.ID]*capability.KeyRotation{"antigravity": newRotation(t, "inline-token", "env-token", "survivor-token")},
 		path:       path,
 	}
 
-	if !reg.RemoveFingerprint("antigravity", capability.Fingerprint("inline-token")) {
-		t.Fatal("RemoveFingerprint did not find the inline key")
+	if removed, err := reg.RemoveFingerprint("antigravity", capability.Fingerprint("inline-token")); err != nil || !removed {
+		t.Fatalf("RemoveFingerprint = %t, %v; want the inline key removed", removed, err)
 	}
 	section := storedSection(t, path, "antigravity")
 	if _, ok := section["api_key"]; ok {
@@ -267,15 +269,52 @@ func TestRemovedSectionKeysLeaveTheConfiguration(t *testing.T) {
 		t.Fatalf("api_key_env = %v, want the unrelated environment reference kept", section["api_key_env"])
 	}
 
-	if !reg.RemoveFingerprint("antigravity", capability.Fingerprint("env-token")) {
-		t.Fatal("RemoveFingerprint did not find the environment key")
+	if removed, err := reg.RemoveFingerprint("antigravity", capability.Fingerprint("env-token")); err != nil || !removed {
+		t.Fatalf("RemoveFingerprint = %t, %v; want the environment key removed", removed, err)
 	}
 	section = storedSection(t, path, "antigravity")
 	if _, ok := section["api_key_env"]; ok {
 		t.Fatal("api_key_env stayed in the configuration, so the removed key would return at restart")
 	}
-	if keys := reg.Keys("antigravity"); len(keys) != 0 {
-		t.Fatalf("keys after both removals = %v, want an empty pool", keys)
+	if keys := reg.Keys("antigravity"); len(keys) != 1 || keys[0] != "survivor-token" {
+		t.Fatalf("keys after both removals = %v, want the surviving key only", keys)
+	}
+}
+
+// TestRemovingTheLastAccountKeyIsRefused.
+//
+// The configuration check rejects an account credential without a key. The
+// panel used to accept the deletion while the daemon was running, so the next
+// restart failed. Refuse before the pool or the file changes, and keep the key
+// in both.
+func TestRemovingTheLastAccountKeyIsRefused(t *testing.T) {
+	t.Setenv("PROVIDERMUX_TEST_ANTIGRAVITY_KEY", "env-token")
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeDoc(t, path, map[string]any{
+		"providers": map[string]any{
+			"antigravity": map[string]any{
+				"type":        "antigravity",
+				"credential":  "account",
+				"api_key_env": "PROVIDERMUX_TEST_ANTIGRAVITY_KEY",
+			},
+		},
+	})
+
+	reg := &keyRegistry{
+		byProvider: map[provider.ID]*capability.KeyRotation{"antigravity": newRotation(t, "env-token")},
+		path:       path,
+	}
+
+	removed, err := reg.RemoveFingerprint("antigravity", capability.Fingerprint("env-token"))
+	if err == nil || removed {
+		t.Fatalf("RemoveFingerprint = %t, %v; want the last key refused", removed, err)
+	}
+	section := storedSection(t, path, "antigravity")
+	if section["api_key_env"] != "PROVIDERMUX_TEST_ANTIGRAVITY_KEY" {
+		t.Fatalf("api_key_env = %v, want the reference kept after the refusal", section["api_key_env"])
+	}
+	if keys := reg.Keys("antigravity"); len(keys) != 1 || keys[0] != "env-token" {
+		t.Fatalf("keys after the refusal = %v, want the pool unchanged", keys)
 	}
 }
 

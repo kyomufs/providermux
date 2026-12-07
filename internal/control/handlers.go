@@ -391,7 +391,11 @@ func (h *Handler) handleKeyRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	removed := h.KeyRotation.RemoveFingerprint(provider.ID(req.Provider), req.Key)
+	removed, err := h.KeyRotation.RemoveFingerprint(provider.ID(req.Provider), req.Key)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
 	h.info("key removed for %q (found: %t)", req.Provider, removed)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "keys": h.keysResponse()})
 }
