@@ -30,6 +30,10 @@ left from.
 
 ## Install
 
+The gateway alone is one part of an exit. The full stack — mihomo, proxprobe and
+the gateway — has a contract of its own: [docs/runbooks/stack-install.md](docs/runbooks/stack-install.md)
+covers NixOS and the one-shot installer for other distributions.
+
 ### NixOS
 
 The repository is a flake: it exports the package, a development shell and a
