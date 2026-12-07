@@ -1663,7 +1663,7 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
       state.providerFilter,
       state.keys && JSON.stringify(state.keys.providers),
       state.quota && JSON.stringify(state.quota.accounts),
-      state.exit && JSON.stringify([state.exit.group, state.exit.mode, state.exit.now, state.exit.home,
+      state.exit && JSON.stringify([state.exit.group, state.exit.mode, state.exit.rotation_transport, state.exit.now, state.exit.home,
         state.exit.nodes, state.exit.interval, state.exit.refresh, state.exit.error]),
       state.nodeQuery,
       state.nodeSort,
@@ -2219,7 +2219,7 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
     const access = '<div class="sect"><div class="sect-head"><span class="sect-title">Параметры</span></div>' +
       '<div class="param"><div class="param-label"><b>Учётные данные</b><span>аккаунт или анонимный доступ</span></div>' +
         '<div class="param-control"><div class="seg" role="group" aria-label="Учётные данные">' + seg + "</div></div></div>" +
-      '<div class="param"><div class="param-label"><b>Транспорт</b><span><a class="link" href="#/settings">куда идёт трафик по умолчанию</a></span></div>' +
+      '<div class="param"><div class="param-label"><b>Транспорт</b><span>переопределяет <a class="link" href="#/settings">общий выбор</a> для этого провайдера</span></div>' +
         '<div class="param-control"><select class="select" data-act="set-select" data-provider="' + esc(p.id) + '" data-axis="transport"' +
         (state.busy.has("opts-" + p.id) ? " disabled" : "") + ">" + transportOptions + "</select></div></div>" +
       '<div class="param"><div class="param-label"><b>Ротация ключей</b><span>переключать ключи между запросами</span></div>' +
@@ -2610,26 +2610,23 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
   // Configuration lives in one place. Network is the monitoring surface; moving
   // the controls here would scatter the same knobs across two screens again.
   function networkSettings() {
-    const mode = (state.exit && state.exit.mode) || "proxy";
     return '<section class="card settings-section" id="net-settings">' +
       '<div class="card-head"><div><h2 class="card-title">Сеть</h2>' +
-        '<div class="hint">Режим выхода, проверка узлов, подписки и пересборка списка. Наблюдение — в разделе <a class="link" href="#/network">Сеть</a>.</div></div></div>' +
-      '<div class="axis"><div class="axis-text"><div class="card-title">Режим выхода</div>' +
-        '<div class="hint">proxy сжигает сервер при free limit или смерти и идёт к следующему. direct оставляет выбранный сервер и возвращает ошибку.</div></div>' +
-        '<div class="seg" role="group" aria-label="Режим выхода">' +
-          '<button class="btn btn--outlined btn--sm" type="button" data-act="net-mode" data-mode="proxy" aria-pressed="' + (mode === "proxy") + '">proxy — автоматически</button>' +
-          '<button class="btn btn--outlined btn--sm" type="button" data-act="net-mode" data-mode="direct" aria-pressed="' + (mode === "direct") + '">direct — вручную</button>' +
-        '</div></div>' +
+        '<div class="hint">Проверка узлов, подписки и пересборка списка. Наблюдение — в разделе <a class="link" href="#/network">Сеть</a>.</div></div></div>' +
       networkPing() + networkSubs() + networkRefresh() + networkServer() +
     "</section>";
   }
 
   function viewNetwork() {
     const e = state.exit;
-    const lead = e && !e.error
-      ? "Селектор " + esc(e.group) + " · " + ((e.mode || "proxy") === "proxy" ? "автоматический обход" : "ручной выбор") +
-        '. Настройки — в разделе <a class="link" href="#/settings">Параметры</a>.'
-      : 'Куда уходит трафик и как собирается список узлов. Настройки — в разделе <a class="link" href="#/settings">Параметры</a>.';
+    const cur = (state.options && state.options.current) || {};
+    const path = cur.transport || "direct";
+    const controlled = (e && e.rotation_transport) || path;
+    const rotates = path !== "direct" && controlled === path;
+    const refusal = rotates ? ((e && e.mode) || "proxy") === "proxy" ? "менять выход" : "вернуть ошибку" : "не действует";
+    const policy = "Транспорт: " + transportText(path) + " · при отказе: " + refusal;
+    const lead = (e && !e.error ? "Селектор " + esc(e.group) + " · " : "") + policy +
+      '. Настройки — в разделе <a class="link" href="#/settings">Параметры</a>.';
     return pageHead("Сеть", lead) +
       '<div class="card" id="exit-card">' + networkTable() + "</div>";
   }
@@ -2715,6 +2712,28 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
       '<div class="seg" role="group" aria-label="' + esc(label) + '">' + buttons + "</div></div>";
   }
 
+  // Rotation is a reaction to a refusal, not a path. It is offered next to the
+  // transport because the two answer different questions, and it is disabled
+  // when the path is direct: a selector cannot move the host's own address.
+  function rotationAxis(cur) {
+    const mode = (state.exit && state.exit.mode) || "proxy";
+    const path = (state.exit && state.exit.rotation_transport) || cur.transport || "direct";
+    const active = path !== "direct";
+    const hint = active
+      ? "Если выход отказал, шлюз сменит его и повторит запрос. Действует на транспорт «" + transportText(path) + "»."
+      : "Транспорт «напрямую» идёт с адреса хоста: менять нечего. Ротация включится, когда появится прокси.";
+    const busy = state.busy.has("exit");
+    const button = (value, text) =>
+      '<button class="btn btn--outlined btn--sm" type="button" data-act="net-mode" data-mode="' + value + '"' +
+      ' aria-pressed="' + (mode === value) + '"' + (busy || !active ? " disabled" : "") + ">" + text + "</button>";
+    return '<div class="axis"><div class="axis-text"><div class="card-title">При отказе выхода' +
+      (active ? "" : ' <span class="pill warn">не действует</span>') + "</div>" +
+      '<div class="hint">' + esc(hint) + "</div></div>" +
+      '<div class="seg" role="group" aria-label="При отказе выхода">' +
+        button("proxy", "менять выход") + button("direct", "вернуть ошибку") +
+      "</div></div>";
+  }
+
   function timeoutsDisclosure(cur) {
     const open = uiOpen("settings:timeouts");
     const rows = [
@@ -2739,7 +2758,8 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
       axisRow("mode", "Режим шлюза", (o && o.modes) || [], cur.mode, "local — только петлевой интерфейс, server — доступ по сети"),
       axisRow("credential", "Учётные данные", ["account", "anonymous"], cur.credential, "Значение по умолчанию для всех провайдеров"),
       axisRow("key_rotation", "Ротация ключей", ["on", "off"], cur.key_rotation, "Переключаться между ключами пула на каждом запросе"),
-      axisRow("transport", "Транспорт", (o && o.transports) || [], cur.transport, "Как демон говорит с провайдером"),
+      axisRow("transport", "Транспорт по умолчанию", (o && o.transports) || [], cur.transport, "Куда идут запросы, если у провайдера нет своего выбора"),
+      rotationAxis(cur),
     ].join("");
 
     const poll = POLL_CHOICES.map(([ms, label]) =>
@@ -2748,18 +2768,18 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
 
     return pageHead("Параметры", "Одно место для всех настроек шлюза: политика, сеть и панель. Значения применяются сразу и сохраняются демоном.") +
       '<div class="cols">' +
-        '<div class="c7 stack">' +
+        '<div class="c12">' +
           '<section class="card"><div class="card-head"><div><h2 class="card-title">Политика по умолчанию</h2>' +
             '<div class="hint">Действует на всех провайдеров, пока у конкретного не задано своё значение.</div></div></div>' + policy + "</section>" +
-          timeoutsDisclosure(cur) +
         "</div>" +
-        '<div class="c5 stack">' +
+        '<div class="c7">' + timeoutsDisclosure(cur) + "</div>" +
+        '<div class="c5">' +
           '<section class="card" id="panel-card"><div class="card-head"><div><h2 class="card-title">Панель</h2>' +
             '<div class="hint">Как часто панель перечитывает состояние. Выключено — только кнопкой в шапке.</div></div></div>' +
             '<div class="row">' + poll + "</div></section>" +
-          '<div class="notice info"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-info"/></svg>' +
-            "<div><b>Где менять провайдера</b><div>Ключи, учётные данные и транспорт конкретного сервиса — в карточке провайдера, раздел <a class='link' href='#/providers'>Провайдеры</a>. Здесь только значения по умолчанию.</div></div></div>" +
         "</div>" +
+        '<div class="c12"><div class="notice info"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-info"/></svg>' +
+          "<div><b>Где менять провайдера</b><div>Ключи, учётные данные и транспорт конкретного сервиса — в карточке провайдера, раздел <a class='link' href='#/providers'>Провайдеры</a>. Здесь только значения по умолчанию.</div></div></div></div>" +
         '<div class="c12">' + networkSettings() + "</div>" +
       "</div>";
   }
@@ -3227,11 +3247,11 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
       const mode = el.dataset.mode;
       if (mode !== "proxy" && mode !== "direct") return;
       state.busy.add("exit");
-      reloadStart("Переключаем режим выхода…");
+      reloadStart("Меняем реакцию на отказ…");
       render(true);
       try {
         await api("/_control/exit/mode", { method: "PUT", body: { mode } });
-        toast(mode === "proxy" ? "Режим proxy: автоматический обход" : "Режим direct: ручной выбор");
+        toast(mode === "proxy" ? "При отказе: меняем выход" : "При отказе: возвращаем ошибку");
         await refreshCurrent(true);
       } catch (err) {
         toast(err.message, "err");

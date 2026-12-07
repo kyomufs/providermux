@@ -279,7 +279,7 @@ func (d *daemon) buildHandler() http.Handler {
 			return nil
 		},
 		RotateFor: func(id provider.ID) bool {
-			return d.cfg.TransportFor(string(id)) == d.cfg.RotationTransport()
+			return d.cfg.RotatesProvider(string(id))
 		},
 		KeyRotation:     d.keys.rotationMap(),
 		DefaultProvider: d.keys.firstProvider(),

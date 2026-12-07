@@ -560,9 +560,12 @@ func ModeValues() []string {
 
 // Default modes.
 const (
-	DefaultMode      = ModeLocal
-	DefaultListen    = "127.0.0.1:8787"
-	DefaultTransport = "direct"
+	DefaultMode   = ModeLocal
+	DefaultListen = "127.0.0.1:8787"
+	// TransportDirect is the host's own path. A controller moves a selector,
+	// which direct traffic never consults, so no rotation can change its exit.
+	TransportDirect  = "direct"
+	DefaultTransport = TransportDirect
 	// DefaultUpstream is empty: there is no single service the daemon forwards
 	// to, so each provider names its own address and the axis only reports it.
 	DefaultUpstream = ""
@@ -1436,6 +1439,18 @@ func (c *Config) TransportFor(id string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.Providers[id].EffectiveTransport(c.Transport.Val)
+}
+
+// RotatesProvider reports whether a refusal for this provider may move the
+// exit.
+//
+// Equality with the rotation transport is necessary but not sufficient: a
+// direct provider leaves from the host's own address, so a selector change
+// cannot move it. Without the direct check the two axes could be configured
+// into a rotation that runs and changes nothing.
+func (c *Config) RotatesProvider(id string) bool {
+	t := c.TransportFor(id)
+	return t != TransportDirect && t == c.RotationTransport()
 }
 
 // TransportConfigFor returns the transport settings in force for the provider.

@@ -62,3 +62,50 @@ func TestAnUnknownRotationKeyIsRefused(t *testing.T) {
 		t.Fatal("an unknown rotation key was accepted")
 	}
 }
+
+// TestDirectProvidersAreNotRotated — a direct provider never consults the
+// selector, so moving it would spend a rotation and change no address.
+func TestDirectProvidersAreNotRotated(t *testing.T) {
+	paths := writeConfig(t, `{
+		"transport": "proxy",
+		"retry": {"attempts": 2},
+		"rotation": {"controller": "http://127.0.0.1:9091", "group": "egress"},
+		"providers": {
+			"direct": {"type": "stub", "transport": "direct"},
+			"plain": {"type": "stub"}
+		}
+	}`)
+
+	c, err := LoadFrom(paths)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if c.RotatesProvider("direct") {
+		t.Fatal("a direct provider is rotated; the selector cannot move its exit")
+	}
+	if !c.RotatesProvider("plain") {
+		t.Fatal("a provider on the rotation transport is not rotated")
+	}
+}
+
+// TestDirectRotationTransportDoesNotRotate — naming direct as the transport to
+// move is accepted by the file, but it is still a no-op and must not run.
+func TestDirectRotationTransportDoesNotRotate(t *testing.T) {
+	paths := writeConfig(t, `{
+		"transport": "direct",
+		"retry": {"attempts": 2},
+		"rotation": {
+			"controller": "http://127.0.0.1:9091",
+			"group": "egress",
+			"transport": "direct"
+		}
+	}`)
+
+	c, err := LoadFrom(paths)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if c.RotatesProvider("opencode") {
+		t.Fatal("direct traffic was rotated")
+	}
+}

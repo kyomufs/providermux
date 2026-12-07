@@ -34,6 +34,10 @@ type ExitState struct {
 	Error string `json:"error,omitempty"`
 	// Mode — proxy hops automatically; direct keeps the operator's choice.
 	Mode string `json:"mode"`
+	// RotationTransport — the path whose exit the controller moves. A direct
+	// path has no selector behind it, and the panel disables the choice instead
+	// of offering a switch that cannot act.
+	RotationTransport string `json:"rotation_transport,omitempty"`
 	// Ping — how liveness is measured.
 	Ping PingState `json:"ping"`
 	// Burned — how many nodes are spent, for the header summary.
@@ -149,6 +153,9 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	state := ExitState{Group: h.Exit.Group(), Mode: h.Exit.Mode(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping())}
+	if h.Config != nil {
+		state.RotationTransport = h.Config.RotationTransport()
+	}
 	if every := h.Exit.Interval(); every > 0 {
 		state.Interval = every.String()
 	}
