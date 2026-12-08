@@ -252,3 +252,34 @@ printf '%s' "$out}}}" > "$c"`
 		t.Errorf("node-a = %+v, want the live variant's verdict", got)
 	}
 }
+
+// A parallel sweep can lose a dial that answers alone. The failed rows are
+// rechecked serially, and the quiet answer replaces the busy one.
+func TestAFailureIsConfirmedSerially(t *testing.T) {
+	f, ledger, _ := checkRefresher(t, "tcp")
+	marker := filepath.Join(t.TempDir(), "first")
+	script := `for a in "$@"; do case "$a" in
+  --build=*) b="${a#*=}";;
+  --checked=*) c="${a#*=}";;
+esac; done
+ids=$(grep -o '"id":"[^"]*"' "$b" | cut -d'"' -f4)
+out='{"checks":["tcp"],"results":{"tcp":{'
+sep=''
+for id in $ids; do
+  if [ "$id" = "id-b" ] && [ ! -f ` + marker + ` ]; then v='{"ok":false,"error":"timeout"}'; else v='{"ok":true,"delay_ms":11}'; fi
+  out="$out$sep\"$id\":$v"; sep=','
+done
+if [ ! -f ` + marker + ` ]; then : > ` + marker + `; fi
+printf '%s' "$out}}}" > "$c"`
+	f.cfg.Command = fakeBuilder(t, script)
+	report, err := f.CheckNow(context.Background(), "")
+	if err != nil {
+		t.Fatalf("checking: %v", err)
+	}
+	if report.Failed != 0 || report.Alive != 2 {
+		t.Fatalf("report = %+v, want the serial retry to clear the failure", report)
+	}
+	if got, _ := ledger.Get("node-b"); got.State != NodeOK || got.DelayMS != 11 {
+		t.Errorf("node-b = %+v, want the retry verdict", got)
+	}
+}

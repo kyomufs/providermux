@@ -63,7 +63,7 @@ func (f *Refresher) CheckNow(ctx context.Context, name string) (CheckReport, err
 	dir := f.cfg.Out
 	buildPath := filepath.Join(dir, buildArtifact)
 	if name != "" {
-		tmp, err := filterBuild(buildPath, name)
+		tmp, err := filterBuild(buildPath, []string{name})
 		if err != nil {
 			return CheckReport{}, err
 		}
@@ -74,13 +74,35 @@ func (f *Refresher) CheckNow(ctx context.Context, name string) (CheckReport, err
 	if _, err := os.Stat(buildPath); err != nil {
 		return CheckReport{}, fmt.Errorf("egress: no build artifact to check: %w", err)
 	}
+	if err := f.runCheck(ctx, dir, buildPath, 0); err != nil {
+		return CheckReport{}, err
+	}
+	report, err := f.importChecked(dir, name)
+	if err != nil {
+		return CheckReport{}, err
+	}
+	if name == "" && report.Failed > 0 {
+		// A parallel sweep can time out a node that answers on its own: the
+		// core is busy with the other 198 dials. Confirm the failures one at a
+		// time before the table calls them dead; the second answer is still
+		// proxprobe with the same mode.
+		if confirmed, err := f.confirmFailed(ctx, dir, report); err == nil {
+			report = confirmed
+		}
+	}
+	return report, nil
+}
 
+func (f *Refresher) runCheck(ctx context.Context, dir, buildPath string, jobs int) error {
 	args := []string{
 		"check",
-		"--check=" + mode,
+		"--check=" + f.checkValue(),
 		"--state-dir=" + dir,
 		"--build=" + buildPath,
 		"--checked=" + filepath.Join(dir, checkedArtifact),
+	}
+	if jobs > 0 {
+		args = append(args, fmt.Sprintf("--jobs=%d", jobs))
 	}
 	cmd := exec.CommandContext(ctx, f.cfg.Command, args...)
 	out, err := cmd.CombinedOutput()
@@ -88,16 +110,64 @@ func (f *Refresher) CheckNow(ctx context.Context, name string) (CheckReport, err
 		if f.cfg.Log != nil {
 			f.cfg.Log.Warn("egress check: %s", tail(string(out), 2000))
 		}
-		return CheckReport{}, fmt.Errorf("%s: %s", filepath.Base(f.cfg.Command), verdictLine(f.cfg.Command, string(out), err))
+		return fmt.Errorf("%s: %s", filepath.Base(f.cfg.Command), verdictLine(f.cfg.Command, string(out), err))
 	}
-
-	return f.importChecked(dir, name)
+	return nil
 }
 
-// filterBuild writes a build artifact carrying one node into a temporary
-// directory. The copy is self-consistent: the builder's digest covers the node
-// list, not the source counts, so a one-node pool checks like any other.
-func filterBuild(path, name string) (string, error) {
+// confirmFailed rechecks the failed rows serially and folds the second answer
+// back into the report. A failure is a verdict, so it is not reported until a
+// quiet pass agrees with it.
+func (f *Refresher) confirmFailed(ctx context.Context, dir string, report CheckReport) (CheckReport, error) {
+	var failed []string
+	for _, row := range report.Results {
+		if !row.OK {
+			failed = append(failed, row.Name)
+		}
+	}
+	if len(failed) == 0 {
+		return report, nil
+	}
+	tmp, err := filterBuild(filepath.Join(dir, buildArtifact), failed)
+	if err != nil {
+		return report, err
+	}
+	defer os.RemoveAll(tmp)
+	if err := f.runCheck(ctx, tmp, filepath.Join(tmp, buildArtifact), 1); err != nil {
+		return report, err
+	}
+	retry, err := f.importChecked(tmp, "")
+	if err != nil {
+		return report, err
+	}
+	second := make(map[string]CheckResult, len(retry.Results))
+	for _, row := range retry.Results {
+		second[row.Name] = row
+	}
+	report.Checked, report.Alive, report.Failed = 0, 0, 0
+	for i, row := range report.Results {
+		if again, ok := second[row.Name]; ok {
+			row = again
+			report.Results[i] = row
+		}
+		report.Checked++
+		if row.OK {
+			report.Alive++
+		} else {
+			report.Failed++
+		}
+	}
+	return report, nil
+}
+
+// filterBuild writes a build artifact carrying the named nodes into a
+// temporary directory. The copy is self-consistent: the builder's digest
+// covers the node list, not the source counts, so a small pool checks like any
+// other.
+//
+// Exact names win: a cleaned name can match a duplicate from another source
+// whose address is not in the profile.
+func filterBuild(path string, names []string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("egress: no build artifact to check: %w", err)
@@ -106,24 +176,34 @@ func filterBuild(path, name string) (string, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", fmt.Errorf("egress: build artifact does not parse: %w", err)
 	}
+	want := make(map[string]bool, len(names))
+	for _, name := range names {
+		want[name] = true
+	}
 	nodes, _ := doc["nodes"].([]any)
-	var found map[string]any
+	var found []any
+	matched := make(map[string]bool, len(names))
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
-		if nodeName(node) == name {
-			found = node
-			break
-		}
-		if found == nil && cleanName(nodeName(node)) == name {
-			found = node
+		if raw := nodeName(node); want[raw] && !matched[raw] {
+			found = append(found, node)
+			matched[raw] = true
 		}
 	}
-	if found == nil {
-		return "", fmt.Errorf("egress: no node %q in the last build", name)
+	for _, item := range nodes {
+		node, _ := item.(map[string]any)
+		cleaned := cleanName(nodeName(node))
+		if want[cleaned] && !matched[cleaned] {
+			found = append(found, node)
+			matched[cleaned] = true
+		}
 	}
-	doc["nodes"] = []any{found}
-	doc["parsed"] = 1
-	doc["unique"] = 1
+	if len(found) == 0 {
+		return "", fmt.Errorf("egress: no node %q in the last build", strings.Join(names, ", "))
+	}
+	doc["nodes"] = found
+	doc["parsed"] = len(found)
+	doc["unique"] = len(found)
 	doc["duplicates"] = 0
 	doc["skipped"] = 0
 	body, err := json.Marshal(doc)
