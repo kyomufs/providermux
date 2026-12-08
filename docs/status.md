@@ -2,6 +2,21 @@
 
 ## Done (verified)
 
+- 2026-12-08 — панель и сборка проверяют узлы одним способом: `Refresher.CheckNow`
+  вызывает `proxprobe check` над `build.json` (для одного узла — над временной
+  копией с одним узлом), вердикты пишет в ledger через `Ledger.Measure`
+  (`internal/egress/check.go`). `Measure` оживляет узел после прошлой ошибки,
+  но не снимает `burned`. Кнопки «пинг» и «Проверить все» идут этим путём;
+  старый замер через контроллер остался только как fallback для деплоя без
+  сборщика. В форме «Проверка узлов» один выбор `tcp|http|none`: он пишется в
+  `egress_refresh.check` и задаёт `rotation.ping` (`http`→`http-get`, `none`
+  оставляет пинг как был). Проверки: `gofmt -l .` пусто, `go vet ./...`
+  (exit 0), `go test ./... -count=1` (exit 0), `node --check` на скрипте
+  панели (exit 0), живой прогон на 8797: `POST /_control/exit/probe {}` →
+  `alive 1, failed 1`, `/ _control/exit` показывает `42 мс` и `timeout`,
+  `PUT` с `tcp` пишет `"check":"tcp"`, с `none` пишет `none` и не трогает
+  `rotation.ping`.
+
 - 2026-12-08 — панель показывает вердикты сборки, а не десятисекундную
   выборку: `egress_refresh` передаёт `--state-dir`, после прогона шлюз читает
   `build.json`/`checked.json`/`nodes.json` и переносит состояние, задержку и

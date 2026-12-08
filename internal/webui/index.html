@@ -2509,34 +2509,28 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
 
   function networkPing() {
     const p = (state.exit && state.exit.ping) || {};
-    const mode = p.mode || "http-get";
-    const options = [
-      ["tcp", "TCP — подключение к узлу"],
-      ["http-get", "HTTP GET — запрос через узел"],
-      ["http-post", "HTTP POST — запрос через узел"],
-    ].map(([value, label]) => '<option value="' + value + '"' + (mode === value ? " selected" : "") + ">" + esc(label) + "</option>").join("");
+    // One select, one store: this value is what proxprobe runs both during a
+    // rebuild and when a row's ping button is pressed.
     const check = (state.exit && state.exit.refresh_check) || "tcp";
-    const checkOptions = [
+    const options = [
       ["tcp", "TCP — порт отвечает"],
       ["http", "HTTP — узел отдаёт URL проверки"],
       ["none", "Без проверки — оставить все узлы"],
     ].map(([value, label]) => '<option value="' + value + '"' + (check === value ? " selected" : "") + ">" + esc(label) + "</option>").join("");
     return '<section class="net-section"><h3>Проверка узлов</h3><form class="stack" id="exit-ping">' +
-      '<div class="row"><label class="field field-grow"><span class="label">Метод</span>' +
+      '<div class="row"><label class="field field-grow"><span class="label">Режим проверки</span>' +
         '<select class="select" id="ping-mode" name="mode">' + options + "</select></label>" +
-        '<label class="field field-grow"><span class="label">URL проверки</span>' +
+        '<span class="hint field-grow">Один режим для proxprobe: им проверяется список при сборке и каждая кнопка «пинг» в таблице.</span></div>' +
+      '<div class="row"><label class="field field-grow"><span class="label">URL проверки</span>' +
         '<input class="input" id="ping-url" name="url" autocomplete="off" spellcheck="false" value="' + esc(p.url || "") + '" placeholder="https://cp.cloudflare.com/cdn-cgi/trace"></label>' +
         '<label class="field"><span class="label">Таймаут</span>' +
         '<input class="input" id="ping-timeout" name="timeout" autocomplete="off" spellcheck="false" value="' + esc(p.timeout || "4s") + '" placeholder="4s"></label></div>' +
-      '<div class="row"><label class="field field-grow"><span class="label">Проверка при сборке</span>' +
-        '<select class="select" id="ping-check" name="check">' + checkOptions + "</select></label>" +
-        '<span class="hint field-grow">Её выполняет proxprobe на каждом узле; результаты видны в таблице.</span></div>' +
       '<div class="row"><label class="field field-grow"><span class="label">Listener проверки</span>' +
         '<input class="input" id="ping-proxy" name="proxy" autocomplete="off" spellcheck="false" value="' + esc(p.proxy || "") + '" placeholder="http://127.0.0.1:17891"></label>' +
         '<label class="field field-grow"><span class="label">Группа проверки</span>' +
         '<input class="input" id="ping-group" name="group" autocomplete="off" spellcheck="false" value="' + esc(p.group || "probe") + '"></label></div>' +
       '<div class="row"><button class="btn btn--filled btn--sm" type="submit"' + (state.busy.has("exit") ? " disabled" : "") + ">Сохранить</button>" +
-        '<span class="hint">HTTP-режимы идут через отдельный listener probe.</span></div></form></section>';
+        '<span class="hint">URL, таймаут и listener относятся к пингу ротации; режим выше — к проверке proxprobe.</span></div></form></section>';
   }
 
   // The list the exit is built from. The gateway owns the store; this only
@@ -3155,29 +3149,6 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
 
     if (act === "exit-probe") {
       const name = el.dataset.name || "";
-      if (!name) {
-        // A full live sweep cannot finish: two hundred nodes through one probe
-        // listener inside a fixed budget leaves most of them unmeasured. The
-        // builder already checked every node; show its verdicts instead of a
-        // sample that looks like a full answer.
-        state.busy.add("exit");
-        render(true);
-        try {
-          await refreshCurrent(true);
-          const nodes = (state.exit && state.exit.nodes) || [];
-          const ok = nodes.filter((n) => n.state === "ok").length;
-          const failed = nodes.filter((n) => n.state === "failed").length;
-          const burned = nodes.filter((n) => n.state === "burned").length;
-          toast("Из последней сборки: узлов " + nodes.length + ", живых " + ok +
-            (failed ? ", мёртвых " + failed : "") + (burned ? ", сгорело " + burned : ""));
-        } catch (err) {
-          toast(err.message, "err");
-        } finally {
-          state.busy.delete("exit");
-          render(true);
-        }
-        return;
-      }
       state.busy.add("exit");
       render(true);
       try {
@@ -3474,7 +3445,7 @@ dialog::backdrop { background: rgb(5 7 11 / .48); -webkit-backdrop-filter: blur(
         timeout: ($("#ping-timeout").value || "").trim(),
         proxy: ($("#ping-proxy").value || "").trim(),
         group: ($("#ping-group").value || "").trim(),
-        check: $("#ping-check").value,
+        check: $("#ping-mode").value,
       };
       state.busy.add("exit");
       reloadStart("Сохраняем проверку узлов…");

@@ -125,6 +125,26 @@ func (l *Ledger) Mark(name, state, check string, delay int, reason string) error
 	return l.setLocked(name, state, check, delay, reason)
 }
 
+// Measure records an explicit check of one node, overwriting an earlier
+// measurement.
+//
+// Mark deliberately refuses to revive a failed node, because the periodic
+// liveness check must not undo a verdict the operator is acting on. A manual
+// check is different: the operator asked for this node now, and the answer is
+// allowed to contradict the last one. A burn is still a decision rather than a
+// measurement, so it survives.
+func (l *Ledger) Measure(name, state, check string, delay int, reason string) error {
+	if l == nil || name == "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if prev, ok := l.nodes[name]; ok && prev.State == NodeBurned {
+		return nil
+	}
+	return l.setLocked(name, state, check, delay, reason)
+}
+
 // Burn marks the node as spent and keeps the provider's reason.
 func (l *Ledger) Burn(name, reason string) error {
 	if l == nil || name == "" {

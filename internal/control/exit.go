@@ -94,6 +94,9 @@ type ExitControl interface {
 	Delay(ctx context.Context, name string) (int, error)
 	// Probe measures one node with the configured check.
 	Probe(ctx context.Context, name string) (int, error)
+	// CheckNow runs the builder's checker over the saved pool. An empty name
+	// checks every node, the same way a rebuild does.
+	CheckNow(ctx context.Context, name string) (egress.CheckReport, error)
 	// Ping reports the probe configuration.
 	Ping() egress.Ping
 	// SetPing changes it on the live daemon.
@@ -134,14 +137,13 @@ type ExitControl interface {
 // the whole subscription and is answered by a job, not by the request.
 const exitBudget = 10 * time.Second
 
-// exitProbeWorkers bounds how many nodes are measured at once.
-//
-// The controller answers a delay only after it has fetched the probe URL
-// through the node, so a sequential walk spends the whole budget on the first
-// dozen names and reports the rest as unmeasured. Twelve workers fit a typical
-// 50-100 node group into ten seconds without turning the panel into a burst
-// the controller cannot serve.
+// exitProbeWorkers bounds how many nodes the controller path measures at once.
 const exitProbeWorkers = 12
+
+// exitCheckBudget bounds one manual check. The builder walks the whole pool
+// through its own probe instance, so this is minutes, not the ten seconds a
+// controller round trip gets.
+const exitCheckBudget = 5 * time.Minute
 
 // handleExitStatus reports the exit and its nodes.
 func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
@@ -259,16 +261,63 @@ func (h *Handler) handleExitProbe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+
+	// The builder's checker, not the controller's delay endpoint: the panel
+	// must show the same numbers a rebuild would produce. A single name is
+	// checked through a one-node copy of the build artifact.
+	checkCtx, cancel := context.WithTimeout(r.Context(), exitCheckBudget)
+	defer cancel()
+	report, err := h.Exit.CheckNow(checkCtx, req.Name)
+	if err == nil {
+		keep := make(map[string]bool, len(req.Names))
+		for _, name := range req.Names {
+			keep[name] = true
+		}
+		type result struct {
+			Name     string `json:"name"`
+			Delay    int    `json:"delay"`
+			Measured bool   `json:"measured"`
+			Error    string `json:"error,omitempty"`
+		}
+		out := make([]result, 0, len(report.Results))
+		for _, node := range report.Results {
+			if len(keep) > 0 && !keep[node.Name] {
+				continue
+			}
+			out = append(out, result{
+				Name:     node.Name,
+				Delay:    node.DelayMS,
+				Measured: true,
+				Error:    node.Error,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"nodes":   out,
+			"check":   report.Check,
+			"checked": report.Checked,
+			"alive":   report.Alive,
+			"failed":  report.Failed,
+		})
+		return
+	}
+	if !errors.Is(err, egress.ErrNoRefresher) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	h.probeLive(w, r, req.Name, req.Names)
+}
+
+// probeLive is the fallback for a deployment whose list is rebuilt elsewhere:
+// it measures through the controller, with the ten-second budget that path
+// needs.
+func (h *Handler) probeLive(w http.ResponseWriter, r *http.Request, single string, list []string) {
 	ctx, cancel := context.WithTimeout(r.Context(), exitBudget)
 	defer cancel()
 
-	// Three ways to say what to measure, in the order the panel uses them: one
-	// name, an explicit list (the nodes of one subscription), or everything.
-	// A list is the caller narrowing the budget, not a filter on top of it.
-	names := req.Names
+	names := list
 	switch {
-	case req.Name != "":
-		names = []string{req.Name}
+	case single != "":
+		names = []string{single}
 	case len(names) > 0:
 	default:
 		all, _, err := h.Exit.Members(ctx)
@@ -410,85 +459,6 @@ func (h *Handler) handleExitSchedule(w http.ResponseWriter, r *http.Request) {
 		h.Exit.SetInterval(every)
 		h.info("exit refresh: interval is now %s", every)
 		writeJSON(w, http.StatusOK, map[string]any{"interval": every.String()})
-	default:
-		methodNotAllowed(w, "exit")
-	}
-}
-
-// handleExitPing reads or changes the probe configuration.
-func (h *Handler) handleExitPing(w http.ResponseWriter, r *http.Request) {
-	if h.Exit == nil {
-		if r.Method == http.MethodGet {
-			writeJSON(w, http.StatusOK, pingState(egress.Ping{}.Normalized()))
-			return
-		}
-		notConfigured(w, "egress rotation")
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
-	case http.MethodPut:
-		var req struct {
-			PingState
-			Check string `json:"check"`
-		}
-		if err := decodeBody(r, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		// A mode switch from the panel may carry only the mode. Keep the
-		// current URL, proxy and timeout in that case: an omitted field is not
-		// a request to reset it, and an empty timeout would reject the switch.
-		current := h.Exit.Ping()
-		if req.Timeout == "" {
-			req.Timeout = current.Timeout.String()
-		}
-		timeout, err := time.ParseDuration(req.Timeout)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "timeout must be a duration such as 4s"})
-			return
-		}
-		if req.URL == "" {
-			req.URL = current.URL
-		}
-		if req.Proxy == "" {
-			req.Proxy = current.Proxy
-		}
-		if req.Group == "" {
-			req.Group = current.Group
-		}
-		p := egress.Ping{Mode: req.Mode, URL: req.URL, Timeout: timeout, Proxy: req.Proxy, Group: req.Group}
-		if err := p.Validate(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		check := req.Check
-		if check == "" {
-			check = h.Exit.Check()
-		}
-		if check == "" {
-			check = "tcp"
-		}
-		switch check {
-		case "tcp", "http", "none":
-		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "check must be tcp, http or none"})
-			return
-		}
-		h.Exit.SetPing(p)
-		// A deployment whose list is rebuilt elsewhere has no refresher to
-		// change; the check is still written to the config for that builder.
-		if err := h.Exit.SetCheck(check); err != nil && h.Exit.Check() != "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		if err := h.persistPing(p, check); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		h.info("exit: ping mode is %s", p.Mode)
-		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
 	default:
 		methodNotAllowed(w, "exit")
 	}
@@ -636,4 +606,111 @@ func parseInterval(s string) (time.Duration, error) {
 
 func notConfigured(w http.ResponseWriter, what string) {
 	writeJSON(w, http.StatusNotImplemented, map[string]any{"error": what + " is not configured"})
+}
+
+// handleExitPing reports and changes the one check mode the panel owns.
+func (h *Handler) handleExitPing(w http.ResponseWriter, r *http.Request) {
+	if h.Exit == nil {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, pingState(egress.Ping{}.Normalized()))
+			return
+		}
+		notConfigured(w, "egress rotation")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
+	case http.MethodPut:
+		var req struct {
+			PingState
+			Check string `json:"check"`
+		}
+		if err := decodeBody(r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		current := h.Exit.Ping()
+
+		// One control, one store. The panel sends the selected mode; the
+		// builder's check and the rotation probe are two faces of it.
+		check := req.Check
+		if check == "" {
+			switch req.Mode {
+			case "none":
+				check = "none"
+			case "tcp":
+				check = "tcp"
+			default:
+				check = "http"
+			}
+		}
+		switch check {
+		case "tcp", "http", "none":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "check must be tcp, http or none"})
+			return
+		}
+
+		// Turning checks off keeps the rotation probe as it was: there is
+		// nothing to validate and nothing to switch on the live daemon.
+		if check == "none" {
+			if err := h.Exit.SetCheck("none"); err != nil && h.Exit.Check() != "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			if err := h.persistPing(current, "none"); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			h.info("exit: checks are off")
+			writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
+			return
+		}
+
+		mode := req.Mode
+		switch mode {
+		case "", "none":
+			mode = current.Mode
+		case "http":
+			mode = "http-get"
+		}
+		if req.Timeout == "" {
+			req.Timeout = current.Timeout.String()
+		}
+		timeout, err := time.ParseDuration(req.Timeout)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "timeout must be a duration such as 4s"})
+			return
+		}
+		if req.URL == "" {
+			req.URL = current.URL
+		}
+		if req.Proxy == "" {
+			req.Proxy = current.Proxy
+		}
+		if req.Group == "" {
+			req.Group = current.Group
+		}
+		p := egress.Ping{Mode: mode, URL: req.URL, Timeout: timeout, Proxy: req.Proxy, Group: req.Group}
+		if err := p.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		h.Exit.SetPing(p)
+		// A deployment whose list is rebuilt elsewhere has no refresher to
+		// change; the check is still written to the config for that builder.
+		if err := h.Exit.SetCheck(check); err != nil && h.Exit.Check() != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := h.persistPing(p, check); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		h.info("exit: ping mode is %s, check is %s", p.Mode, check)
+		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
+	default:
+		methodNotAllowed(w, "exit")
+	}
 }

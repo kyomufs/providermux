@@ -330,6 +330,7 @@ func (f *Refresher) checkValue() string {
 type buildNode struct {
 	ID     string `json:"id"`
 	Proto  string `json:"proto"`
+	Name   string `json:"name"`
 	Server string `json:"server"`
 	Port   int    `json:"port"`
 }
