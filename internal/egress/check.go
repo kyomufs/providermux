@@ -15,6 +15,7 @@ import (
 const (
 	buildArtifact   = "build.json"
 	checkedArtifact = "checked.json"
+	nodesArtifact   = "nodes.json"
 )
 
 // CheckReport is the outcome of one manual check, in the shape the panel shows.
@@ -109,7 +110,7 @@ func filterBuild(path, name string) (string, error) {
 	var found map[string]any
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
-		if nodeName(node) == name {
+		if raw := nodeName(node); raw == name || cleanName(raw) == name {
 			found = node
 			break
 		}
@@ -133,6 +134,11 @@ func filterBuild(path, name string) (string, error) {
 	if err := os.WriteFile(filepath.Join(tmp, buildArtifact), body, 0o600); err != nil {
 		os.RemoveAll(tmp)
 		return "", fmt.Errorf("egress: staging the node: %w", err)
+	}
+	// The profile list is what maps a source name to the row the panel shows;
+	// without it a row check would land under the raw name.
+	if profile, err := os.ReadFile(filepath.Join(filepath.Dir(path), nodesArtifact)); err == nil {
+		_ = os.WriteFile(filepath.Join(tmp, nodesArtifact), profile, 0o600)
 	}
 	return tmp, nil
 }
@@ -167,13 +173,21 @@ func (f *Refresher) importChecked(dir, only string) (CheckReport, error) {
 		return CheckReport{}, fmt.Errorf("egress: check artifact does not parse: %w", err)
 	}
 
+	profile := readProfile(dir)
 	report := CheckReport{Check: strings.Join(checked.Checks, ","), Results: []CheckResult{}}
 	for _, node := range build.Nodes {
-		if only != "" && node.Name != only {
+		if only != "" && node.Name != only && cleanName(node.Name) != only {
 			continue
 		}
 		verdict, check, ok := lastVerdict(checked.Results, node.ID)
 		if !ok {
+			continue
+		}
+		key, known := f.resolveName(node, profile)
+		if !known {
+			// The controller carries fewer rows than the build: proxprobe
+			// drops proxies the core cannot load. Counting them here would
+			// make the button's numbers disagree with the table.
 			continue
 		}
 		state := NodeOK
@@ -181,13 +195,11 @@ func (f *Refresher) importChecked(dir, only string) (CheckReport, error) {
 			state = NodeFailed
 		}
 		delay := int(verdict.DelayMS + 0.5)
-		if f.cfg.Ledger != nil && node.Name != "" {
-			// Measure, not Mark: the operator asked for this node now, and a
-			// previous failure must not outvote a fresh answer. A burn stays:
-			// that is a decision, not a measurement.
-			if err := f.cfg.Ledger.Measure(node.Name, state, check, delay, verdict.Error); err != nil {
-				return report, fmt.Errorf("egress: recording the check: %w", err)
-			}
+		// Measure, not Mark: the operator asked for this node now, and a
+		// previous failure must not outvote a fresh answer. A burn stays:
+		// that is a decision, not a measurement.
+		if err := f.cfg.Ledger.Measure(key, state, check, delay, verdict.Error); err != nil {
+			return report, fmt.Errorf("egress: recording the check: %w", err)
 		}
 		report.Checked++
 		if verdict.OK {
@@ -196,11 +208,84 @@ func (f *Refresher) importChecked(dir, only string) (CheckReport, error) {
 			report.Failed++
 		}
 		report.Results = append(report.Results, CheckResult{
-			Name:    node.Name,
+			Name:    key,
 			OK:      verdict.OK,
 			DelayMS: delay,
 			Error:   verdict.Error,
 		})
 	}
 	return report, nil
+}
+
+// profileIndex is the set of rows the panel shows, read from nodes.json.
+type profileIndex struct {
+	names map[string]bool
+	addr  map[string][]string
+}
+
+func readProfile(dir string) profileIndex {
+	raw, err := os.ReadFile(filepath.Join(dir, nodesArtifact))
+	if err != nil {
+		return profileIndex{}
+	}
+	var doc struct {
+		Nodes []struct {
+			Name   string `json:"name"`
+			Proto  string `json:"proto"`
+			Server string `json:"server"`
+			Port   int    `json:"port"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return profileIndex{}
+	}
+	idx := profileIndex{names: make(map[string]bool, len(doc.Nodes)), addr: map[string][]string{}}
+	for _, node := range doc.Nodes {
+		if node.Name == "" {
+			continue
+		}
+		idx.names[node.Name] = true
+		key := fmt.Sprintf("%s|%s|%d", node.Proto, node.Server, node.Port)
+		idx.addr[key] = append(idx.addr[key], node.Name)
+	}
+	return idx
+}
+
+// resolveName finds the profile row a build node became.
+//
+// The build artifact keeps the source name ("#_2wy 🇫🇮 …"), while the profile
+// and the ledger use the cleaned one. The address is a second handle: some
+// sources repeat a name with different parameters, and only one variant
+// survives into the profile. A node with no row is skipped: the button must
+// count what the table can show.
+func (f *Refresher) resolveName(node buildNode, idx profileIndex) (string, bool) {
+	if node.Name == "" {
+		return "", false
+	}
+	if len(idx.names) == 0 {
+		return node.Name, true
+	}
+	if idx.names[node.Name] {
+		return node.Name, true
+	}
+	cleaned := cleanName(node.Name)
+	if cleaned != node.Name && idx.names[cleaned] {
+		return cleaned, true
+	}
+	key := fmt.Sprintf("%s|%s|%d", node.Proto, node.Server, node.Port)
+	if names := idx.addr[key]; len(names) == 1 {
+		return names[0], true
+	}
+	return "", false
+}
+
+// cleanName drops a leading comment marker such as "#_2wy " that sources put
+// in front of a remark.
+func cleanName(name string) string {
+	if strings.HasPrefix(name, "#") {
+		if i := strings.IndexByte(name, ' '); i > 0 {
+			return name[i+1:]
+		}
+	}
+	return name
 }

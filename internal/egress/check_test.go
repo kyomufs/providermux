@@ -127,3 +127,68 @@ func TestMeasureRevivesFailureButNotBurn(t *testing.T) {
 		t.Errorf("burned = %+v, a burn must survive a check", got)
 	}
 }
+
+// The build keeps source names and can carry nodes the core refused to load;
+// the panel only shows what nodes.json lists. The verdict must land on the
+// cleaned profile name, and a node without a row must not be counted.
+func TestTheVerdictLandsOnTheProfileRow(t *testing.T) {
+	out := t.TempDir()
+	build := `{"nodes":[
+		{"id":"id-a","name":"#_2wy node-a","proto":"ss","server":"192.0.2.10","port":443},
+		{"id":"id-c","name":"node-c","proto":"ss","server":"192.0.2.12","port":443}]}`
+	if err := os.WriteFile(filepath.Join(out, "build.json"), []byte(build), 0o600); err != nil {
+		t.Fatalf("writing the build: %v", err)
+	}
+	nodes := `{"nodes":[{"name":"node-a","proto":"ss","server":"192.0.2.10","port":443}]}`
+	if err := os.WriteFile(filepath.Join(out, "nodes.json"), []byte(nodes), 0o600); err != nil {
+		t.Fatalf("writing the profile list: %v", err)
+	}
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	if err != nil {
+		t.Fatalf("opening the ledger: %v", err)
+	}
+	script := `for a in "$@"; do case "$a" in
+  --build=*) b="${a#*=}";;
+  --checked=*) c="${a#*=}";;
+esac; done
+ids=$(grep -o '"id":"[^"]*"' "$b" | cut -d'"' -f4)
+out='{"checks":["tcp"],"results":{"tcp":{'
+sep=''
+for id in $ids; do out="$out$sep\"$id\":{\"ok\":true,\"delay_ms\":7}"; sep=','; done
+printf '%s' "$out}}}" > "$c"`
+	recorder := &reloadRecorder{now: "DIRECT"}
+	srv := recorder.server(t)
+	rot, err := NewRotator(RotatorConfig{Controller: srv.URL, Group: "egress", ProbeCount: 2})
+	if err != nil {
+		t.Fatalf("building the rotator: %v", err)
+	}
+	f, err := NewRefresher(RefreshConfig{
+		Command: fakeBuilder(t, script),
+		Out:     out,
+		Sources: store(t),
+		Rotator: rot,
+		Ledger:  ledger,
+		Check:   "tcp",
+	})
+	if err != nil {
+		t.Fatalf("building the refresher: %v", err)
+	}
+	report, err := f.CheckNow(context.Background(), "")
+	if err != nil {
+		t.Fatalf("checking: %v", err)
+	}
+	if report.Checked != 1 || report.Results[0].Name != "node-a" {
+		t.Fatalf("report = %+v, want only the profile row node-a", report)
+	}
+	if got, _ := ledger.Get("node-a"); got.State != NodeOK || got.DelayMS != 7 {
+		t.Errorf("node-a = %+v, want the fresh verdict under the profile name", got)
+	}
+
+	row, err := f.CheckNow(context.Background(), "node-a")
+	if err != nil {
+		t.Fatalf("checking the row: %v", err)
+	}
+	if row.Checked != 1 || row.Results[0].Name != "node-a" {
+		t.Fatalf("row report = %+v, want node-a under the profile name", row)
+	}
+}
