@@ -18,7 +18,7 @@ NixOS и на остальных дистрибутивах, проверка и
 | состояние шлюза | `~/.config/providermux/config.json` | панель, `providermux config` | шлюз |
 | подписки | `~/.config/providermux/subscriptions.json` | панель | шлюз → `sources.yaml` |
 | профиль ядра | `<egress.dir>/config.yaml` | proxprobe | mihomo |
-| вызов сборщика | `proxprobe --check=… --mihomo DIR --out DIR --config FILE --dedupe …` | шлюз | proxprobe |
+| вызов сборщика | `proxprobe --check=… --state-dir DIR --mihomo DIR --out DIR --config FILE --dedupe …` | шлюз | proxprobe |
 
 Правила, без которых контракт рассыпается:
 
@@ -113,7 +113,11 @@ systemctl --user start mihomo-egress.service providermux.service
 ```
 
 Дальше — панель `http://127.0.0.1:8787/_control/ui`: добавьте подписки. Пока
-список пуст, шлюз работает через `DIRECT`.
+список пуст, шлюз работает через `DIRECT`. Метод проверки при сборке
+(`tcp`, `http`, `none`) выбирается там же, в форме «Проверка узлов»; выбор
+пишется в `egress_refresh.check` и применяется со следующей сборки. Задержки и
+состояния в таблице — это вердикты последней сборки, а не отдельного замера
+панели.
 
 ### 5. Первая сборка — вручную
 

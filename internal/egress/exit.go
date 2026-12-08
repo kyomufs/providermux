@@ -32,6 +32,22 @@ func (e *Exit) Refresh(ctx context.Context) (Report, error) {
 	return e.Refresher.Run(ctx)
 }
 
+// Check reports the check the builder runs on every node.
+func (e *Exit) Check() string {
+	if e.Refresher == nil {
+		return ""
+	}
+	return e.Refresher.Check()
+}
+
+// SetCheck changes the check the next rebuild uses.
+func (e *Exit) SetCheck(check string) error {
+	if e.Refresher == nil {
+		return errNoRefresher
+	}
+	return e.Refresher.SetCheck(check)
+}
+
 // RefreshStatus reports the last rebuild without starting one.
 func (e *Exit) RefreshStatus() Report {
 	if e.Refresher == nil {

@@ -83,6 +83,10 @@ type Refresher struct {
 	interval time.Duration
 	wake     chan struct{}
 
+	// check is live too: the panel picks the builder's check, and the next
+	// rebuild must use it without a daemon restart.
+	check string
+
 	// sources maps a node name in the profile to the subscriptions it came
 	// from, as the tool reported it on the last successful build. Empty when
 	// the tool wrote no manifest: the panel then shows nodes without a group
@@ -107,7 +111,7 @@ func NewRefresher(cfg RefreshConfig) (*Refresher, error) {
 	if cfg.Check == "" {
 		cfg.Check = "tcp"
 	}
-	f := &Refresher{cfg: cfg, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+	f := &Refresher{cfg: cfg, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1), check: cfg.Check}
 	// The manifest on disk describes the profile the controller loaded, so
 	// the panel can group the nodes before the first rebuild of this process.
 	f.readManifest(false)
@@ -173,9 +177,10 @@ func (f *Refresher) run(ctx context.Context) (Report, error) {
 	}
 
 	args := []string{
-		"--check=" + f.cfg.Check,
+		"--check=" + f.checkValue(),
 		"--mihomo", f.cfg.Out,
 		"--out", f.cfg.Out,
+		"--state-dir", f.cfg.Out,
 		"--config", path,
 		"--dedupe", f.cfg.Sources.Dedupe(),
 	}
@@ -220,6 +225,7 @@ func (f *Refresher) run(ctx context.Context) (Report, error) {
 		}
 	}
 	f.readManifest(true)
+	f.loadVerdicts()
 	return Report{Nodes: nodesLine(string(out))}, nil
 }
 
@@ -284,6 +290,168 @@ func (f *Refresher) NodeSources() map[string][]string {
 		out[name] = append([]string(nil), list...)
 	}
 	return out
+}
+
+// Check is the check the builder runs on every node.
+func (f *Refresher) Check() string { return f.checkValue() }
+
+// SetCheck changes the check the next rebuild uses.
+//
+// The builder's own default is tcp,http, but the gateway passes the check
+// explicitly: one value the panel shows and writes, not two defaults that
+// disagree. An empty value means the gateway default, which is plain TCP.
+func (f *Refresher) SetCheck(check string) error {
+	switch check {
+	case "", "none", "tcp", "http":
+	default:
+		return fmt.Errorf("egress: unknown check %q: want tcp, http or none", check)
+	}
+	if check == "" {
+		check = "tcp"
+	}
+	f.mu.Lock()
+	f.check = check
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *Refresher) checkValue() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.check == "" {
+		return "tcp"
+	}
+	return f.check
+}
+
+// buildNode and buildVerdict are the parts of the builder's artifacts the
+// gateway needs. They are declared here instead of importing the builder: the
+// tool is a separate binary, and its artifact schema is the contract.
+type buildNode struct {
+	ID     string `json:"id"`
+	Proto  string `json:"proto"`
+	Server string `json:"server"`
+	Port   int    `json:"port"`
+}
+
+type buildVerdict struct {
+	OK      bool    `json:"ok"`
+	DelayMS float64 `json:"delay_ms"`
+	Error   string  `json:"error"`
+}
+
+// loadVerdicts copies the builder's measurements into the ledger.
+//
+// The panel used to probe a handful of nodes within a ten-second budget and
+// could not answer "which of these are alive" for a list of two hundred. The
+// builder already answered that question for every node while it built the
+// profile; reading its verdicts shows the real measurement instead of a sample.
+// The artifacts are keyed by node ID and the profile by display name, so the
+// join goes through the endpoint the manifest and the build share.
+func (f *Refresher) loadVerdicts() {
+	if f.cfg.Ledger == nil || f.checkValue() == "none" {
+		return
+	}
+	buildRaw, err := os.ReadFile(filepath.Join(f.cfg.Out, "build.json"))
+	if err != nil {
+		f.warn("egress refresh: no build artifact next to the profile: %v", err)
+		return
+	}
+	var build struct {
+		Nodes []buildNode `json:"nodes"`
+	}
+	if err := json.Unmarshal(buildRaw, &build); err != nil {
+		f.warn("egress refresh: build artifact does not parse: %v", err)
+		return
+	}
+	checkedRaw, err := os.ReadFile(filepath.Join(f.cfg.Out, "checked.json"))
+	if err != nil {
+		f.warn("egress refresh: no check artifact next to the profile: %v", err)
+		return
+	}
+	var checked struct {
+		Results map[string]map[string]buildVerdict `json:"results"`
+	}
+	if err := json.Unmarshal(checkedRaw, &checked); err != nil {
+		f.warn("egress refresh: check artifact does not parse: %v", err)
+		return
+	}
+	names := f.namesByEndpoint()
+	if len(names) == 0 {
+		return
+	}
+	for _, node := range build.Nodes {
+		verdict, check, ok := lastVerdict(checked.Results, node.ID)
+		if !ok {
+			continue
+		}
+		state := NodeOK
+		if !verdict.OK {
+			state = NodeFailed
+		}
+		for _, name := range names[endpointKey(node.Proto, node.Server, node.Port)] {
+			if err := f.cfg.Ledger.Mark(name, state, check, int(verdict.DelayMS+0.5), verdict.Error); err != nil {
+				f.warn("egress refresh: recording the builder's verdict: %v", err)
+			}
+		}
+	}
+}
+
+// lastVerdict mirrors the builder's NodeVerdict: the last check that ran wins,
+// and any negative verdict makes the node failed.
+func lastVerdict(results map[string]map[string]buildVerdict, id string) (buildVerdict, string, bool) {
+	var last buildVerdict
+	lastCheck := ""
+	found := false
+	for _, check := range []string{"tcp", "http"} {
+		got, ok := results[check][id]
+		if !ok {
+			continue
+		}
+		found = true
+		last, lastCheck = got, check
+		if !got.OK {
+			return last, lastCheck, true
+		}
+	}
+	return last, lastCheck, found
+}
+
+func (f *Refresher) namesByEndpoint() map[string][]string {
+	body, err := os.ReadFile(filepath.Join(f.cfg.Out, manifestFile))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Nodes []struct {
+			Name   string `json:"name"`
+			Proto  string `json:"proto"`
+			Server string `json:"server"`
+			Port   int    `json:"port"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil
+	}
+	out := make(map[string][]string, len(doc.Nodes))
+	for _, node := range doc.Nodes {
+		if node.Name == "" {
+			continue
+		}
+		key := endpointKey(node.Proto, node.Server, node.Port)
+		out[key] = append(out[key], node.Name)
+	}
+	return out
+}
+
+func endpointKey(proto, server string, port int) string {
+	return proto + "\x00" + server + "\x00" + fmt.Sprint(port)
+}
+
+func (f *Refresher) warn(format string, args ...any) {
+	if f.cfg.Log != nil {
+		f.cfg.Log.Warn(format, args...)
+	}
 }
 
 // Start runs the refresh on its interval until the context ends.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"providermux/internal/config"
 	"providermux/internal/egress"
 	"providermux/internal/subscriptions"
 )
@@ -570,6 +571,44 @@ func TestPingSwitchKeepsOmittedFields(t *testing.T) {
 	got := h.Exit.Ping()
 	if got.Mode != "tcp" || got.Timeout != current.Timeout || got.Proxy != current.Proxy || got.Group != current.Group {
 		t.Fatalf("ping = %+v, want tcp with the previous timeout/proxy/group", got)
+	}
+}
+
+// TestPingSwitchWritesTheCheckToTheConfig: the panel's choice must land in the
+// file the builder reads, not only in the running process.
+func TestPingSwitchWritesTheCheckToTheConfig(t *testing.T) {
+	h := exitUnderTest(t)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"egress_refresh":{"enable":true,"check":"http"}}`), 0o600); err != nil {
+		t.Fatalf("seeding the config: %v", err)
+	}
+	h.Config = config.Default()
+	h.Config.Paths.ConfigFile = path
+
+	req := httptest.NewRequest(http.MethodPut, "/_control/exit/ping", strings.NewReader(`{"mode":"tcp","check":"tcp"}`))
+	rec := httptest.NewRecorder()
+	h.handleExitPing(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the config: %v", err)
+	}
+	var doc struct {
+		Refresh struct {
+			Check string `json:"check"`
+		} `json:"egress_refresh"`
+		Rotation struct {
+			Ping string `json:"ping"`
+		} `json:"rotation"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decoding the config: %v", err)
+	}
+	if doc.Refresh.Check != "tcp" || doc.Rotation.Ping != "tcp" {
+		t.Fatalf("written config = %s, want refresh check tcp and rotation ping tcp", raw)
 	}
 }
 

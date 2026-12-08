@@ -40,6 +40,9 @@ type ExitState struct {
 	RotationTransport string `json:"rotation_transport,omitempty"`
 	// Ping — how liveness is measured.
 	Ping PingState `json:"ping"`
+	// RefreshCheck — the check the builder runs on every node when it rebuilds
+	// the list. Empty when the deployment has no refresher.
+	RefreshCheck string `json:"refresh_check,omitempty"`
 	// Burned — how many nodes are spent, for the header summary.
 	Burned int `json:"burned"`
 }
@@ -95,6 +98,10 @@ type ExitControl interface {
 	Ping() egress.Ping
 	// SetPing changes it on the live daemon.
 	SetPing(egress.Ping)
+	// Check is the check the builder runs on every node.
+	Check() string
+	// SetCheck changes it for the next rebuild.
+	SetCheck(string) error
 	// Mode reports the live rotation strategy.
 	Mode() string
 	// SetMode changes it on the live daemon.
@@ -152,7 +159,7 @@ func (h *Handler) handleExitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), exitBudget)
 	defer cancel()
 
-	state := ExitState{Group: h.Exit.Group(), Mode: h.Exit.Mode(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping())}
+	state := ExitState{Group: h.Exit.Group(), Mode: h.Exit.Mode(), Refresh: h.Exit.RefreshStatus(), Ping: pingState(h.Exit.Ping()), RefreshCheck: h.Exit.Check()}
 	if h.Config != nil {
 		state.RotationTransport = h.Config.RotationTransport()
 	}
@@ -422,7 +429,10 @@ func (h *Handler) handleExitPing(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, pingState(h.Exit.Ping()))
 	case http.MethodPut:
-		var req PingState
+		var req struct {
+			PingState
+			Check string `json:"check"`
+		}
 		if err := decodeBody(r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -453,8 +463,27 @@ func (h *Handler) handleExitPing(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		check := req.Check
+		if check == "" {
+			check = h.Exit.Check()
+		}
+		if check == "" {
+			check = "tcp"
+		}
+		switch check {
+		case "tcp", "http", "none":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "check must be tcp, http or none"})
+			return
+		}
 		h.Exit.SetPing(p)
-		if err := h.persistPing(p); err != nil {
+		// A deployment whose list is rebuilt elsewhere has no refresher to
+		// change; the check is still written to the config for that builder.
+		if err := h.Exit.SetCheck(check); err != nil && h.Exit.Check() != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := h.persistPing(p, check); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -498,9 +527,9 @@ func (h *Handler) handleExitBurn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"name": req.Name, "state": egress.NodeBurned})
 }
 
-// persistPing writes the probe settings into the config file without touching
-// the live-only fields the panel does not own.
-func (h *Handler) persistPing(p egress.Ping) error {
+// persistPing writes the probe settings and the builder's check into the config
+// file without touching the live-only fields the panel does not own.
+func (h *Handler) persistPing(p egress.Ping, check string) error {
 	if h.Config == nil || h.Config.Paths.ConfigFile == "" {
 		return nil
 	}
@@ -522,6 +551,12 @@ func (h *Handler) persistPing(p egress.Ping) error {
 	rotation["ping_proxy"] = p.Proxy
 	rotation["ping_timeout"] = p.Timeout.String()
 	doc["rotation"] = rotation
+	refresh, _ := doc["egress_refresh"].(map[string]any)
+	if refresh == nil {
+		refresh = map[string]any{}
+	}
+	refresh["check"] = check
+	doc["egress_refresh"] = refresh
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

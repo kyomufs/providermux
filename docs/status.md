@@ -2,6 +2,18 @@
 
 ## Done (verified)
 
+- 2026-12-08 — панель показывает вердикты сборки, а не десятисекундную
+  выборку: `egress_refresh` передаёт `--state-dir`, после прогона шлюз читает
+  `build.json`/`checked.json`/`nodes.json` и переносит состояние, задержку и
+  причину в реестр узлов (`internal/egress/refresh.go`). В форме «Проверка
+  узлов» появился выбор `tcp|http|none`, он пишется в `egress_refresh.check`
+  (`PUT /_control/exit/ping`), а кнопка «Проверить все» больше не выдаёт
+  частичный замер за полный — показывает счётчики последней сборки. Проверки:
+  `go vet ./...` (exit 0), `go test ./... -count=1` (exit 0, включая
+  `TestTheBuilderVerdictsReachTheLedger` и `TestPingSwitchWritesTheCheckToTheConfig`),
+  живой прогон на 8797: `/_control/exit` отдаёт `refresh_check: tcp` и 143
+  записи, `PUT` с `check: none` меняет файл, возврат на `tcp` подтверждён.
+
 - 2026-12-08 — проверка узлов по умолчанию — TCP-диал, а не HTTP-запрос через
   пробный URL: `DefaultRefreshCheck = "tcp"` (`internal/config/config.go`),
   тот же запасной вариант в `internal/egress/refresh.go`, `seed-egress.sh`

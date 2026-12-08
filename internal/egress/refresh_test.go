@@ -180,7 +180,7 @@ func TestTheToolIsHandedTheListThePanelEdits(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args.txt")
 	copyFile := filepath.Join(dir, "sources.yaml")
-	builder := fakeBuilder(t, `printf '%s\n' "$@" > `+argsFile+`; cp "$7" `+copyFile+`; mkdir -p "$3" && printf 'proxies:\n' > "$3/config.yaml" && echo "$3/config.yaml: 7 nodes"`)
+	builder := fakeBuilder(t, `printf '%s\n' "$@" > `+argsFile+`; conf=""; prev=""; for a in "$@"; do [ "$prev" = "--config" ] && conf="$a"; prev="$a"; done; cp "$conf" `+copyFile+`; mkdir -p "$3" && printf 'proxies:\n' > "$3/config.yaml" && echo "$3/config.yaml: 7 nodes"`)
 
 	sources := store(t)
 	if err := sources.SetDedupe(subscriptions.ModeNone); err != nil {
@@ -209,6 +209,55 @@ func TestTheToolIsHandedTheListThePanelEdits(t *testing.T) {
 	}
 	if !strings.Contains(string(rendered), `url: "https://sub.example.test/one"`) {
 		t.Errorf("the builder was handed:\n%s", rendered)
+	}
+}
+
+// TestTheBuilderVerdictsReachTheLedger pins the join between the builder's
+// artifacts and the panel's table. Without it the panel showed only a ten-second
+// sample of a two-hundred-node list and looked like a full answer.
+func TestTheBuilderVerdictsReachTheLedger(t *testing.T) {
+	recorder := &reloadRecorder{now: "DIRECT"}
+	srv := recorder.server(t)
+	rot, err := NewRotator(RotatorConfig{Controller: srv.URL, Group: "egress", ProbeCount: 2})
+	if err != nil {
+		t.Fatalf("building the rotator: %v", err)
+	}
+	out := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(out, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", name, err)
+		}
+	}
+	write("build.json", `{"nodes":[
+		{"id":"id-a","proto":"ss","server":"192.0.2.10","port":443},
+		{"id":"id-b","proto":"ss","server":"192.0.2.11","port":443}]}`)
+	write("checked.json", `{"results":{
+		"tcp":{"id-a":{"ok":true,"delay_ms":42},"id-b":{"ok":false,"error":"timeout"}}}}`)
+	write("nodes.json", `{"nodes":[
+		{"name":"node-a","proto":"ss","server":"192.0.2.10","port":443},
+		{"name":"node-b","proto":"ss","server":"192.0.2.11","port":443}]}`)
+
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	if err != nil {
+		t.Fatalf("opening the ledger: %v", err)
+	}
+	builder := fakeBuilder(t, `mkdir -p "$3" && printf 'proxies:\n' > "$3/config.yaml"`)
+	f, err := NewRefresher(RefreshConfig{Command: builder, Out: out, Rotator: rot, Sources: store(t), Ledger: ledger})
+	if err != nil {
+		t.Fatalf("building the refresher: %v", err)
+	}
+	if _, err := f.Run(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+
+	ok, found := ledger.Get("node-a")
+	if !found || ok.State != NodeOK || ok.DelayMS != 42 || ok.Check != "tcp" {
+		t.Errorf("node-a record = %+v, want ok 42ms via tcp", ok)
+	}
+	bad, found := ledger.Get("node-b")
+	if !found || bad.State != NodeFailed || bad.Reason != "timeout" {
+		t.Errorf("node-b record = %+v, want failed timeout", bad)
 	}
 }
 
