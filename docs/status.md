@@ -2,6 +2,17 @@
 
 ## Done (verified)
 
+- 2026-12-08 — вердикт ручной проверки ложится на строку, которую показывает
+  панель: `resolveName` (`internal/egress/check.go`) сопоставляет узел сборки с
+  `nodes.json` по точному имени, имени без ведущего `#… ` и уникальному адресу;
+  узел без строки в профиле не считается. `filterBuild` копирует `nodes.json`
+  во временный каталог, поэтому кнопка строки тоже пишет под именем профиля.
+  Проверки: `gofmt -l .` пусто, `go vet ./...` exit 0, `go test ./... -count=1`
+  exit 0 (включая `TestTheVerdictLandsOnTheProfileRow`). На admin-vps после
+  `switch` (store `qzkrynkvs8dl…`): 197 строк, `POST /probe {}` → `checked 197,
+  alive 195, failed 2`; таблица показывает `failed 2` (Швеция #16 — timeout,
+  Хельсинки 4 — DNS) и `burned 1`, задержки у 194 живых.
+
 - 2026-12-08 — панель и сборка проверяют узлы одним способом: `Refresher.CheckNow`
   вызывает `proxprobe check` над `build.json` (для одного узла — над временной
   копией с одним узлом), вердикты пишет в ledger через `Ledger.Measure`
