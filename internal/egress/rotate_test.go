@@ -199,6 +199,27 @@ func TestRotateSendsTheSecret(t *testing.T) {
 	}
 }
 
+// TestBurnIfCurrentDoesNotBurnANodeAnotherRequestSelected — a verdict names the
+// node the request travelled through, and a concurrent rotation can move the
+// group before the verdict is written.
+func TestBurnIfCurrentDoesNotBurnANodeAnotherRequestSelected(t *testing.T) {
+	c := &fakeController{nodes: []string{"a", "b"}, now: "b"}
+	rot, _ := newRotator(t, c, 1)
+
+	if _, err := rot.BurnIfCurrent(context.Background(), "a", "quota"); err != nil {
+		t.Fatalf("BurnIfCurrent: %v", err)
+	}
+	if rec, ok := rot.ledger.Get("b"); ok && rec.State == NodeBurned {
+		t.Fatal("burned the node another request selected")
+	}
+	if _, err := rot.BurnIfCurrent(context.Background(), "b", "quota"); err != nil {
+		t.Fatalf("BurnIfCurrent: %v", err)
+	}
+	if rec, ok := rot.ledger.Get("b"); !ok || rec.State != NodeBurned {
+		t.Fatalf("the matching node was not burned: %+v", rec)
+	}
+}
+
 // TestRotateNeedsSomethingToRotateTo — a single-node group cannot rotate, and
 // saying so is more useful than probing the node it already uses.
 func TestRotateNeedsSomethingToRotateTo(t *testing.T) {

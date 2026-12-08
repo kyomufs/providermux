@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -177,6 +179,54 @@ func TestAFailedObservationKeepsTheLastAddress(t *testing.T) {
 	entry := r.Addresses()[0]
 	if entry.Error == "" {
 		t.Fatal("the failure is not visible: the age would look fresh forever")
+	}
+}
+
+// TestFreshReportsAFailedObservation — a rotation must not mistake the last
+// known address for the new exit.
+//
+// Refresh keeps the old address on purpose: it is the best label available.
+// Fresh is the other reader, and after a rotation the old address describes the
+// node just left. It must say "not observed" and it must try even though the
+// previous attempt failed a moment ago.
+func TestFreshReportsAFailedObservation(t *testing.T) {
+	var hits atomic.Int32
+	body := atomic.Value{}
+	body.Store("ip=203.0.113.7\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if body.Load().(string) == "" {
+			http.Error(w, "echo is down", http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, body.Load().(string))
+	}))
+	defer srv.Close()
+
+	r := New(Config{
+		Families:  FamiliesFor("v4"),
+		URL:       srv.URL,
+		TTL:       time.Millisecond,
+		Retry:     time.Hour,
+		Transport: func(string) (http.RoundTripper, error) { return srv.Client().Transport, nil },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = r.Stop() }()
+
+	body.Store("")
+	before := hits.Load()
+	if got, err := r.Fresh(ctx); err == nil {
+		t.Fatalf("Fresh = %q, want an error: the echo failed", got)
+	}
+	if hits.Load() == before {
+		t.Fatal("Fresh did not attempt the echo: the failure throttle was not bypassed")
+	}
+	if got := r.Address(); got != "203.0.113.7" {
+		t.Fatalf("Address = %q, want the label to keep the last known value", got)
 	}
 }
 

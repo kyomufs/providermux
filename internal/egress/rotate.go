@@ -53,6 +53,13 @@ type Rotator struct {
 	mode   string
 
 	mu sync.Mutex
+
+	// current is the node this process last selected. It is in memory on
+	// purpose: the controller already owns the durable answer, and a request
+	// needs the node IT travelled through, which can differ from the one a
+	// concurrent request has just selected.
+	currentMu sync.RWMutex
+	current   string
 }
 
 // RotatorConfig are the settings of the rotator.
@@ -189,6 +196,7 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 		if err := r.selectNode(ctx, name); err != nil {
 			return "", err
 		}
+		r.setCurrent(name)
 		return name, nil
 	}
 	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
@@ -259,6 +267,7 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("egress: group %q has no members", r.group)
 	}
 	if len(all) == 1 {
+		r.setCurrent(all[0])
 		return all[0], nil
 	}
 	p := r.Ping()
@@ -266,6 +275,7 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 	if now != "" && now != home && !r.blocked(now) {
 		if delay, err := r.measure(ctx, now, p); err == nil {
 			_ = r.ledger.Mark(now, NodeOK, "ping:"+p.Mode, delay, "")
+			r.setCurrent(now)
 			return now, nil
 		}
 		_ = r.ledger.Mark(now, NodeFailed, "ping:"+p.Mode, 0, "startup probe failed")
@@ -285,6 +295,7 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 		if err := r.selectNode(ctx, name); err != nil {
 			return "", err
 		}
+		r.setCurrent(name)
 		return name, nil
 	}
 	return "", fmt.Errorf("egress: no live node among %d candidate(s) of group %q", tried, r.group)
@@ -323,6 +334,66 @@ func (r *Rotator) BurnCurrent(ctx context.Context, reason string) (string, error
 		return now, nil
 	}
 	if err := r.ledger.Burn(now, reason); err != nil {
+		return now, err
+	}
+	return now, nil
+}
+
+// Current reports the node this process last selected, or "" when unknown.
+//
+// The answer is in memory and may be behind the controller when another
+// process moves the group. That is the point: a request needs the node it
+// itself was sent through, not whatever the group points at now.
+func (r *Rotator) Current() string {
+	r.currentMu.RLock()
+	defer r.currentMu.RUnlock()
+	return r.current
+}
+
+// setCurrent records the node just selected.
+func (r *Rotator) setCurrent(name string) {
+	r.currentMu.Lock()
+	r.current = name
+	r.currentMu.Unlock()
+}
+
+// BurnIfCurrent marks expected as spent only while it is still the exit.
+//
+// WHY THE EXPECTED NAME. Two requests can run at once: one is refused for a
+// spent address while the other has already rotated to a new node. A blind
+// BurnCurrent then burns the new node, which nobody proved spent, and the pool
+// loses a healthy server to a race. The request knows which node it travelled
+// through; a burn that no longer matches the group is stale and is dropped.
+func (r *Rotator) BurnIfCurrent(ctx context.Context, expected, reason string) (string, error) {
+	all, now, err := r.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 || now == "" || strings.EqualFold(now, "DIRECT") {
+		return now, nil
+	}
+	if expected != "" && !strings.EqualFold(now, expected) {
+		return now, nil
+	}
+	if err := r.ledger.Burn(now, reason); err != nil {
+		return now, err
+	}
+	return now, nil
+}
+
+// FailIfCurrent is BurnIfCurrent for a transport verdict.
+func (r *Rotator) FailIfCurrent(ctx context.Context, expected, reason string) (string, error) {
+	all, now, err := r.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 || now == "" || strings.EqualFold(now, "DIRECT") {
+		return now, nil
+	}
+	if expected != "" && !strings.EqualFold(now, expected) {
+		return now, nil
+	}
+	if err := r.ledger.Mark(now, NodeFailed, "transport", 0, reason); err != nil {
 		return now, err
 	}
 	return now, nil

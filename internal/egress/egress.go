@@ -415,9 +415,50 @@ func (r *Resolver) Addresses() []Address {
 // not a reason to hammer an echo that is not answering.
 func (r *Resolver) Refresh(ctx context.Context) { r.refresh(ctx, true) }
 
+// Fresh re-resolves and reports whether the observation succeeded.
+//
+// Refresh deliberately keeps the last known address when the echo fails: for a
+// label, an address observed a minute ago describes the path better than no
+// address. A rotation cannot use that value. After the selector moved, the old
+// address describes the node just left, and treating it as the new exit makes a
+// walk believe every candidate shares the spent address. Fresh therefore
+// bypasses the failure throttle and returns the error instead of the stale
+// value, so the caller can tell "the exit did not move" from "nobody looked".
+func (r *Resolver) Fresh(ctx context.Context) (string, error) {
+	r.refreshWith(ctx, true, true)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var firstErr error
+	for _, family := range r.cfg.Families {
+		a := r.answers[family]
+		if a.err != nil {
+			if firstErr == nil {
+				firstErr = a.err
+			}
+			continue
+		}
+		if a.address != "" {
+			return a.address, nil
+		}
+	}
+	if firstErr != nil {
+		return "", firstErr
+	}
+	return "", fmt.Errorf("egress: address not observed")
+}
+
 // refresh resolves every configured family, skipping the ones whose answer is
 // still fresh. A forced refresh re-asks a family that already has an answer.
 func (r *Resolver) refresh(ctx context.Context, force bool) {
+	r.refreshWith(ctx, force, false)
+}
+
+// refreshWith is refresh with control over the failure throttle. retryFailed is
+// set only by Fresh: an on-demand label refresh keeps the throttle so a panel
+// that refreshes in a loop cannot hammer an echo that is down.
+func (r *Resolver) refreshWith(ctx context.Context, force, retryFailed bool) {
 	// One resolution at a time. The background tick and an on-demand refresh can
 	// otherwise overlap, and two in-flight answers for one family would race to
 	// be stored.
@@ -438,7 +479,7 @@ func (r *Resolver) refresh(ctx context.Context, force bool) {
 		// because of it. Asking again right away would turn an unreachable echo
 		// into a busy loop. The throttle keeps a second of slack so a tick that
 		// lands a moment early is not skipped for a whole interval.
-		if a.err != nil && now.Sub(a.attempt) < r.cfg.Retry-retryTolerance {
+		if !retryFailed && a.err != nil && now.Sub(a.attempt) < r.cfg.Retry-retryTolerance {
 			continue
 		}
 

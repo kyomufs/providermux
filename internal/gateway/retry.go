@@ -115,7 +115,7 @@ func (h *Handler) rotateAfterTransport(ctx context.Context, id provider.ID) bool
 // spent is the address the refusal came from. The rotation repeats while the
 // observed address has not moved: a spent address is what the repeat must avoid,
 // and the node name says nothing about it.
-func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent string, failure provider.Failure) bool {
+func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, node, spent string, failure provider.Failure) bool {
 	if h.Rotate == nil || !failure.QuotaRejected {
 		return false
 	}
@@ -123,10 +123,13 @@ func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent st
 	// for a replacement: a rotation that fails to find a live node must not
 	// leave the spent one looking healthy to the next request, and the decision
 	// has to survive a restart.
-	if h.Burn != nil {
-		if err := h.Burn(ctx, "provider quota exhausted"); err != nil {
-			h.warn("egress: recording the spent node: %v", err)
-		}
+	//
+	// node is the selector member THIS request travelled through. Two sessions
+	// can be in flight at once, and the group may already point at the node the
+	// other one selected; burning that node would spend a server nobody proved
+	// spent.
+	if err := h.burnNode(ctx, node, "provider quota exhausted"); err != nil {
+		h.warn("egress: recording the spent node: %v", err)
 	}
 	for try := 1; try <= rotationTries; try++ {
 		if err := ctx.Err(); err != nil {
@@ -145,13 +148,33 @@ func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent st
 		// are both keyed by it, and a stale value would describe the attempt
 		// wrongly — and would make this loop blind to a node that shares the
 		// address it must leave.
-		if refresher, ok := h.addressesFor(id).(AddressRefresher); ok {
+		next := ""
+		resolver := h.addressesFor(id)
+		if fresher, ok := resolver.(FreshResolver); ok {
+			rctx, cancel := context.WithTimeout(ctx, rotationRefreshTimeout)
+			addr, ferr := fresher.Fresh(rctx)
+			cancel()
+			if ferr != nil {
+				// Fresh does not hand back the last known address, because that
+				// address describes the node just left. Leaving next empty makes
+				// the switch below repeat rather than rotate again: a second
+				// rotation would burn another node on an observation that never
+				// arrived.
+				h.warn("egress: the new exit's address was not observed: %v", ferr)
+			} else {
+				next = addr
+			}
+		} else if refresher, ok := resolver.(AddressRefresher); ok {
 			rctx, cancel := context.WithTimeout(ctx, rotationRefreshTimeout)
 			refresher.Refresh(rctx)
 			cancel()
+			next = h.addressFor(id)
+		} else {
+			// A resolver that cannot be asked to look again still reports what
+			// it knows. Keeping the old comparison is the honest fallback: it
+			// may be stale, but the caller has no better observation.
+			next = h.addressFor(id)
 		}
-
-		next := h.addressFor(id)
 		switch {
 		case next != "" && next == spent:
 			h.warn("egress: node %q exits from the spent address %s; asking for another", name, next)
@@ -169,6 +192,30 @@ func (h *Handler) rotateAfterQuota(ctx context.Context, id provider.ID, spent st
 		}
 	}
 	return false
+}
+
+// burnNode records a spent node, preferring the name the request travelled
+// through. A deployment without the name-aware hook falls back to the old
+// "whatever the exit points at" verdict.
+func (h *Handler) burnNode(ctx context.Context, node, reason string) error {
+	if h.BurnNode != nil && node != "" {
+		return h.BurnNode(ctx, node, reason)
+	}
+	if h.Burn != nil {
+		return h.Burn(ctx, reason)
+	}
+	return nil
+}
+
+// failNode is burnNode for a transport failure.
+func (h *Handler) failNode(ctx context.Context, node, reason string) error {
+	if h.FailNode != nil && node != "" {
+		return h.FailNode(ctx, node, reason)
+	}
+	if h.Fail != nil {
+		return h.Fail(ctx, reason)
+	}
+	return nil
 }
 
 // retryableRefusal reports whether the SAME request from the SAME exit may

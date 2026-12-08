@@ -185,6 +185,20 @@ type Handler struct {
 	// nil means transport verdicts are not persisted.
 	Fail func(ctx context.Context, reason string) error
 
+	// Current reports the node this process last selected, or "" when unknown.
+	//
+	// A request records it before each attempt, so a verdict names the node the
+	// request actually travelled through even when a concurrent request has
+	// already rotated the group.
+	Current func() string
+
+	// BurnNode marks a named node spent only while it is still the exit.
+	// nil falls back to Burn, which names whatever the exit points at now.
+	BurnNode func(ctx context.Context, name, reason string) error
+
+	// FailNode is BurnNode for a transport verdict.
+	FailNode func(ctx context.Context, name, reason string) error
+
 	// Proxy reports whether the exit hops automatically.
 	//
 	// A function, not a bool: the panel changes the mode live. In proxy mode a
@@ -672,6 +686,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 		// between two attempts IS a change of this value, and the lanes a
 		// provider keeps are keyed by it.
 		address := h.addressFor(p.ID())
+		node := ""
+		if h.Current != nil {
+			node = h.Current()
+		}
 		// The provider sees the address for one decision only: whether an
 		// identifier it minted still serves this request. A lane that counts by
 		// address and by session cannot answer that without it.
@@ -850,7 +868,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 			left := h.quotaWalkBudget() - time.Since(quotaStart)
 			if left > 0 {
 				walkCtx, cancel := context.WithTimeout(r.Context(), left)
-				rotated := h.rotateAfterQuota(walkCtx, p.ID(), address, failure)
+				rotated := h.rotateAfterQuota(walkCtx, p.ID(), node, address, failure)
 				cancel()
 				if rotated && h.backoff(r.Context(), attempt) {
 					continue
@@ -1198,6 +1216,15 @@ type AddressResolver interface {
 // often the answer is worth taking is not the gateway's decision to force.
 type AddressRefresher interface {
 	Refresh(ctx context.Context)
+}
+
+// FreshResolver re-resolves and reports whether the observation succeeded.
+//
+// Separate from AddressRefresher because the two answers serve different
+// readers: a label can keep the last known address, a rotation cannot. A
+// resolver that cannot tell them apart is not asked to.
+type FreshResolver interface {
+	Fresh(ctx context.Context) (string, error)
 }
 
 // address returns the egress address, or an empty string when unknowable.

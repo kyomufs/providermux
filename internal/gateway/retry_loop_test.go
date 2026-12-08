@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -333,6 +334,52 @@ func TestAQuotaOnTheLastAttemptIsPassedThrough(t *testing.T) {
 	}
 	if rec.Body.String() != quotaBody {
 		t.Fatalf("the refusal was repackaged: %q", rec.Body.String())
+	}
+}
+
+// unobservedAddress is a resolver that can never confirm the new exit.
+type unobservedAddress string
+
+func (u unobservedAddress) Address() string { return string(u) }
+func (u unobservedAddress) Fresh(context.Context) (string, error) {
+	return "", errors.New("echo is down")
+}
+
+// TestAnUnobservedExitIsRepeatedNotWalked — a failed observation is not a
+// shared address.
+//
+// The old code read the cached address after a failed refresh and concluded the
+// node had not moved, then spent the whole rotation budget burning nodes. An
+// unknown answer must end the walk: the node did change, and repeating the
+// request is the honest next step.
+func TestAnUnobservedExitIsRepeatedNotWalked(t *testing.T) {
+	var hits, rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, quotaBody)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 2, Delay: time.Millisecond}
+	h.Addresses = unobservedAddress("203.0.113.7")
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		return "another-name", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", rec.Code)
+	}
+	if got := rotations.Load(); got != 1 {
+		t.Fatalf("rotations = %d, want 1: an unobserved exit is repeated, not walked", got)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("upstream hits = %d, want 2", got)
 	}
 }
 

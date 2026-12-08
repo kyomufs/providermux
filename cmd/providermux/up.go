@@ -59,6 +59,14 @@ type daemon struct {
 	burn func(ctx context.Context, reason string) error
 	// fail records the node carrying traffic as dead after a transport error.
 	fail func(ctx context.Context, reason string) error
+	// current reports the node this process last selected. A request records it
+	// before an attempt so a verdict names the node it actually used.
+	current func() string
+	// burnNode and failNode record a verdict only while the named node is still
+	// the exit, which keeps a concurrent session from burning the node another
+	// request has just selected.
+	burnNode func(ctx context.Context, name, reason string) error
+	failNode func(ctx context.Context, name, reason string) error
 	// proxy reports the live rotation strategy.
 	proxy   func() bool
 	handler http.Handler
@@ -215,6 +223,21 @@ func build(cfg *config.Config) (*daemon, error) {
 			d.closeIdle()
 			return nil
 		}
+		d.current = rot.Current
+		d.burnNode = func(ctx context.Context, name, reason string) error {
+			if _, err := rot.BurnIfCurrent(ctx, name, reason); err != nil {
+				return err
+			}
+			d.closeIdle()
+			return nil
+		}
+		d.failNode = func(ctx context.Context, name, reason string) error {
+			if _, err := rot.FailIfCurrent(ctx, name, reason); err != nil {
+				return err
+			}
+			d.closeIdle()
+			return nil
+		}
 		d.proxy = func() bool { return rot.Mode() == egress.ModeProxy }
 		d.exit = &egress.Exit{Rotator: rot}
 		if cfg.Refresh.Enabled() {
@@ -313,11 +336,14 @@ func (d *daemon) buildHandler() http.Handler {
 		// The rotation is passed as a function rather than a client: the
 		// gateway decides WHEN a different exit is the answer, and the rotator
 		// knows HOW to obtain one. Neither needs the other's configuration.
-		Retry:  gateway.RetryPolicy{Attempts: d.cfg.Retry.Attempts, Delay: d.cfg.Retry.Delay},
-		Rotate: d.rotate,
-		Burn:   d.burn,
-		Fail:   d.fail,
-		Proxy:  d.proxy,
+		Retry:    gateway.RetryPolicy{Attempts: d.cfg.Retry.Attempts, Delay: d.cfg.Retry.Delay},
+		Rotate:   d.rotate,
+		Burn:     d.burn,
+		Fail:     d.fail,
+		Current:  d.current,
+		BurnNode: d.burnNode,
+		FailNode: d.failNode,
+		Proxy:    d.proxy,
 	}
 	gw.AllRoutes(root)
 
