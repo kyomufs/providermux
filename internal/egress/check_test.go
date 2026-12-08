@@ -192,3 +192,63 @@ printf '%s' "$out}}}" > "$c"`
 		t.Fatalf("row report = %+v, want node-a under the profile name", row)
 	}
 }
+
+// Two sources can carry the same remark with different servers; only one of
+// them survives into the profile. The duplicate must not write its verdict
+// onto the surviving row just because the cleaned name matches.
+func TestADuplicateNameDoesNotOverwriteTheProfileRow(t *testing.T) {
+	out := t.TempDir()
+	build := `{"nodes":[
+		{"id":"id-a","name":"node-a","proto":"ss","server":"192.0.2.10","port":443},
+		{"id":"id-dead","name":"#_2wy node-a","proto":"ss","server":"192.0.2.99","port":443}]}`
+	if err := os.WriteFile(filepath.Join(out, "build.json"), []byte(build), 0o600); err != nil {
+		t.Fatalf("writing the build: %v", err)
+	}
+	nodes := `{"nodes":[{"name":"node-a","proto":"ss","server":"192.0.2.10","port":443}]}`
+	if err := os.WriteFile(filepath.Join(out, "nodes.json"), []byte(nodes), 0o600); err != nil {
+		t.Fatalf("writing the profile list: %v", err)
+	}
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	if err != nil {
+		t.Fatalf("opening the ledger: %v", err)
+	}
+	script := `for a in "$@"; do case "$a" in
+  --build=*) b="${a#*=}";;
+  --checked=*) c="${a#*=}";;
+esac; done
+ids=$(grep -o '"id":"[^"]*"' "$b" | cut -d'"' -f4)
+out='{"checks":["tcp"],"results":{"tcp":{'
+sep=''
+for id in $ids; do
+  if [ "$id" = "id-dead" ]; then v='{"ok":false,"error":"timeout"}'; else v='{"ok":true,"delay_ms":9}'; fi
+  out="$out$sep\"$id\":$v"; sep=','
+done
+printf '%s' "$out}}}" > "$c"`
+	recorder := &reloadRecorder{now: "DIRECT"}
+	srv := recorder.server(t)
+	rot, err := NewRotator(RotatorConfig{Controller: srv.URL, Group: "egress", ProbeCount: 2})
+	if err != nil {
+		t.Fatalf("building the rotator: %v", err)
+	}
+	f, err := NewRefresher(RefreshConfig{
+		Command: fakeBuilder(t, script),
+		Out:     out,
+		Sources: store(t),
+		Rotator: rot,
+		Ledger:  ledger,
+		Check:   "tcp",
+	})
+	if err != nil {
+		t.Fatalf("building the refresher: %v", err)
+	}
+	report, err := f.CheckNow(context.Background(), "")
+	if err != nil {
+		t.Fatalf("checking: %v", err)
+	}
+	if report.Checked != 1 || report.Alive != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want the one profile row, alive", report)
+	}
+	if got, _ := ledger.Get("node-a"); got.State != NodeOK || got.DelayMS != 9 {
+		t.Errorf("node-a = %+v, want the live variant's verdict", got)
+	}
+}

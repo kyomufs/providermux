@@ -110,9 +110,12 @@ func filterBuild(path, name string) (string, error) {
 	var found map[string]any
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
-		if raw := nodeName(node); raw == name || cleanName(raw) == name {
+		if nodeName(node) == name {
 			found = node
 			break
+		}
+		if found == nil && cleanName(nodeName(node)) == name {
+			found = node
 		}
 	}
 	if found == nil {
@@ -265,16 +268,19 @@ func (f *Refresher) resolveName(node buildNode, idx profileIndex) (string, bool)
 	if len(idx.names) == 0 {
 		return node.Name, true
 	}
-	if idx.names[node.Name] {
-		return node.Name, true
-	}
-	cleaned := cleanName(node.Name)
-	if cleaned != node.Name && idx.names[cleaned] {
-		return cleaned, true
-	}
 	key := fmt.Sprintf("%s|%s|%d", node.Proto, node.Server, node.Port)
-	if names := idx.addr[key]; len(names) == 1 {
+	names := idx.addr[key]
+	// The address is the identity. A name is not: sources repeat a remark
+	// with different servers, and one of them may carry a "#… " prefix that
+	// makes it look like the profile row. Mapping by cleaned name alone sent
+	// a dead duplicate's verdict onto a live row.
+	if len(names) == 1 {
 		return names[0], true
+	}
+	for _, name := range names {
+		if name == node.Name {
+			return name, true
+		}
 	}
 	return "", false
 }
