@@ -44,7 +44,7 @@
     "subscriptions": "~/.config/providermux/subscriptions.json",
     "out": "~/.config/providermux/egress",
     "command": "proxprobe",
-    "check": "http"
+    "check": "tcp"
   }
 }
 ```

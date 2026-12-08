@@ -2,6 +2,18 @@
 
 ## Done (verified)
 
+- 2026-12-08 — проверка узлов по умолчанию — TCP-диал, а не HTTP-запрос через
+  пробный URL: `DefaultRefreshCheck = "tcp"` (`internal/config/config.go`),
+  тот же запасной вариант в `internal/egress/refresh.go`, `seed-egress.sh`
+  получил `--check tcp|http|none` (по умолчанию `tcp`), примеры в `README.md`
+  и `docs/runbooks/server-mode.md` обновлены, в runbook добавлена причина:
+  `http` отбрасывает узлы, которые держат свой порт, но не отдают чужой URL
+  (199 разобранных → 24 в профиле). Проверки: `go vet ./...` (exit 0),
+  `go test ./... -count=1` (exit 0), seed пишет `check: tcp` и отвергает
+  `--check bogus` (exit 1), повторный seed не меняет файл (sha256 совпал),
+  сборка и живой прогон на 8795 (`/v1/models` → 200). Локальный `config.json`
+  переключён на `tcp` с резервной копией.
+
 - 2026-12-07 — установка стека выхода больше не ручная: `install-stack.sh`
   собирает шлюз и proxprobe, скачивает mihomo, сеет состояние
   (`scripts/seed-egress.sh`), пишет пользовательские юниты, поднимает ядро и

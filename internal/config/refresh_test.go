@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+func TestTheDefaultCheckIsPlainTCP(t *testing.T) {
+	if got := Default().Refresh.Check; got != "tcp" {
+		t.Fatalf("default check is %q, want tcp", got)
+	}
+}
+
 func TestTheRefreshIntervalIsReadFromTheFile(t *testing.T) {
 	cfg, err := LoadFrom(writeConfig(t, `{
 		"rotation": {"controller": "http://127.0.0.1:9091", "group": "egress"},

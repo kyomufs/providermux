@@ -691,9 +691,12 @@ const (
 	// DefaultRefreshCommand is the builder the refresh runs.
 	DefaultRefreshCommand = "proxprobe"
 
-	// DefaultRefreshCheck is the liveness check the builder applies: an HTTP
-	// fetch through every node, which is what tells a dead node from a slow one.
-	DefaultRefreshCheck = "http"
+	// DefaultRefreshCheck is the liveness check the builder applies: a plain TCP
+	// dial. An HTTP fetch through a probe URL is stricter than the list needs:
+	// nodes that answer on their own port but block that URL were dropped before
+	// the rotation ever measured them, which turned a 199-node parse into 25
+	// entries. Keep http for deployments that want only full-path nodes.
+	DefaultRefreshCheck = "tcp"
 )
 
 // Default returns a configuration with the built-in values.

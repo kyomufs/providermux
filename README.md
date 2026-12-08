@@ -320,7 +320,7 @@ and puts the group back on its first member.
     "interval": "24h",
     "out": "/home/you/.config/providermux/egress",
     "command": "proxprobe",
-    "check": "http",
+    "check": "tcp",
     "subscriptions": "/home/you/.config/providermux/sources.json"
   }
 }
@@ -332,7 +332,7 @@ and puts the group back on its first member.
 | `interval` | `24h` | how often; `0s` turns the timer off and leaves the panel button working |
 | `out` | — | the directory the builder writes and the kernel reads |
 | `command` | `proxprobe` | the builder, started as `COMMAND --check=… --mihomo OUT --out OUT --config STAGED --dedupe MODE` |
-| `check` | `http` | the check the builder runs on every node |
+| `check` | `tcp` | the check the builder runs on every node |
 | `subscriptions` | — | the store the panel edits: the subscription list and the duplicate rule |
 
 The gateway owns the list, not the tool. `subscriptions` is a JSON file the panel

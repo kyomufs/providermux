@@ -27,6 +27,7 @@
 #   --bin-dir DIR      where proxprobe lives (default: proxprobe from PATH)
 #   --controller URL   the core's controller (default http://127.0.0.1:9091)
 #   --listen ADDR      the gateway's listen address (default 127.0.0.1:8787)
+#   --check MODE       liveness check: tcp, http, none (default tcp)
 #   -h, --help         this text
 #
 # Exit codes: 0 — the state exists (written now or already there); 1 — a path
@@ -37,6 +38,7 @@ config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/providermux"
 bin_dir=""
 controller="http://127.0.0.1:9091"
 listen="127.0.0.1:8787"
+check="tcp"
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -60,6 +62,11 @@ while [ "$#" -gt 0 ]; do
 		listen=$2
 		shift 2
 		;;
+	--check)
+		[ "$#" -ge 2 ] || { echo "seed: --check needs a value" >&2; exit 1; }
+		check=$2
+		shift 2
+		;;
 	-h | --help)
 		sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
@@ -70,6 +77,14 @@ while [ "$#" -gt 0 ]; do
 		;;
 	esac
 done
+
+case "$check" in
+tcp | http | none) ;;
+*)
+	echo "seed: --check is tcp, http or none, not $check" >&2
+	exit 1
+	;;
+esac
 
 if [ -n "$bin_dir" ]; then
 	proxprobe="$bin_dir/proxprobe"
@@ -115,7 +130,7 @@ if [ ! -e "$config_file" ]; then
   },
   "egress_refresh": {
     "enable": true,
-    "check": "http",
+    "check": "$check",
     "command": "$proxprobe",
     "interval": "24h",
     "out": "$egress_dir",

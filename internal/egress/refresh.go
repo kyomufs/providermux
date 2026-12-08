@@ -105,7 +105,7 @@ func NewRefresher(cfg RefreshConfig) (*Refresher, error) {
 		return nil, fmt.Errorf("egress: refresh needs the subscription list")
 	}
 	if cfg.Check == "" {
-		cfg.Check = "http"
+		cfg.Check = "tcp"
 	}
 	f := &Refresher{cfg: cfg, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	// The manifest on disk describes the profile the controller loaded, so
