@@ -181,15 +181,26 @@ func (r *Rotator) Rotate(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("egress: group %q has %d node(s): nothing to rotate to", r.group, len(all))
 	}
 	p := r.Ping()
+	// WHY TWO BATCHES. probeCount bounds the fast path, not the truth: the
+	// fastest known nodes are often the first ones a provider exhausts. A
+	// single batch turned six spent nodes into "no live node" while 200 others
+	// still answered. The second batch is bounded too, and the wall clock
+	// keeps a dead list from eating the client's whole timeout.
+	maxAttempts := r.probeCount * 2
+	deadline := time.Now().Add(30 * time.Second)
 	tried := 0
 	for _, name := range r.byDelay(all, now) {
-		if tried >= r.probeCount {
+		if tried >= maxAttempts || (tried >= r.probeCount && time.Now().After(deadline)) {
 			break
 		}
 		tried++
 		delay, err := r.measure(ctx, name, p)
 		if err != nil {
-			_ = r.ledger.Mark(name, NodeFailed, "ping:"+p.Mode, 0, err.Error())
+			// WHY NOT A FAILED VERDICT. A rotation probe is a transient
+			// observation under an exhausted client budget; writing it down
+			// permanently removes the node from every later walk. That is how
+			// one bad minute turned 240 live nodes into six candidates and a
+			// "no live node" refusal. Only a manual probe may condemn a node.
 			continue
 		}
 		_ = r.ledger.Mark(name, NodeOK, "ping:"+p.Mode, delay, "")
@@ -245,7 +256,7 @@ func (r *Rotator) byDelay(all []string, exclude string) []string {
 // blocked reports whether the ledger holds a verdict against the node.
 func (r *Rotator) blocked(name string) bool {
 	rec, ok := r.ledger.Get(name)
-	return ok && (rec.State == NodeFailed || rec.State == NodeBurned)
+	return ok && rec.State == NodeBurned
 }
 
 // Prime chooses the first live node at startup, or keeps the current one when
@@ -278,7 +289,6 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 			r.setCurrent(now)
 			return now, nil
 		}
-		_ = r.ledger.Mark(now, NodeFailed, "ping:"+p.Mode, 0, "startup probe failed")
 	}
 	tried := 0
 	for _, name := range r.byDelay(all, home) {
@@ -288,7 +298,11 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 		tried++
 		delay, err := r.measure(ctx, name, p)
 		if err != nil {
-			_ = r.ledger.Mark(name, NodeFailed, "ping:"+p.Mode, 0, err.Error())
+			// WHY NOT A FAILED VERDICT. A rotation probe is a transient
+			// observation under an exhausted client budget; writing it down
+			// permanently removes the node from every later walk. That is how
+			// one bad minute turned 240 live nodes into six candidates and a
+			// "no live node" refusal. Only a manual probe may condemn a node.
 			continue
 		}
 		_ = r.ledger.Mark(name, NodeOK, "ping:"+p.Mode, delay, "")

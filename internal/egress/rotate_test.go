@@ -163,15 +163,15 @@ func TestRotateRespectsTheProbeCount(t *testing.T) {
 	c := &fakeController{
 		nodes: []string{"a", "b", "c"},
 		now:   "a",
-		dead:  map[string]bool{"b": true},
+		dead:  map[string]bool{"a": true, "b": true, "c": true},
 	}
 	rot, _ := newRotator(t, c, 1)
 
 	if _, err := rot.Rotate(context.Background()); err == nil {
 		t.Fatal("the probe budget was exceeded")
 	}
-	if len(c.probes) != 1 {
-		t.Fatalf("probes = %d, want the budget of 1", len(c.probes))
+	if len(c.probes) != 2 {
+		t.Fatalf("probes = %d, want two batches of 1", len(c.probes))
 	}
 }
 
@@ -327,5 +327,54 @@ func TestBurnCurrentBurnsTheFastestNode(t *testing.T) {
 	}
 	if !rot.ledger.Burned("fast") {
 		t.Fatal("fast is not burned")
+	}
+}
+
+// TestAFailedRotationProbeDoesNotCondemnTheNode — a rotation probe is a
+// transient observation. Persisting it as a failed verdict shrinks the pool
+// under load until "no live node" is reported while the nodes still answer a
+// manual ping.
+func TestAFailedRotationProbeDoesNotCondemnTheNode(t *testing.T) {
+	c := &fakeController{
+		nodes: []string{"a", "b", "c"},
+		now:   "a",
+		dead:  map[string]bool{"a": true, "b": true, "c": true},
+	}
+	rot, _ := newRotator(t, c, 6)
+
+	if _, err := rot.Rotate(context.Background()); err == nil {
+		t.Fatal("a rotation to nothing was reported as success")
+	}
+	for _, name := range []string{"b", "c"} {
+		if rec, ok := rot.ledger.Get(name); ok && rec.State == NodeFailed {
+			t.Fatalf("node %q was condemned by a rotation probe: %+v", name, rec)
+		}
+	}
+
+	// The node must stay eligible for the next walk.
+	c.dead = map[string]bool{"a": true, "b": false, "c": true}
+	if got, err := rot.Rotate(context.Background()); err != nil || got != "b" {
+		t.Fatalf("the next rotation did not retry %q: got %q, %v", "b", got, err)
+	}
+}
+
+// TestRotationContinuesPastTheFirstBatch — the first probeCount candidates may
+// all be spent; the next batch must still be tried instead of reporting that
+// the whole group is dead.
+func TestRotationContinuesPastTheFirstBatch(t *testing.T) {
+	nodes := []string{"a", "b", "c", "d", "e", "f", "g"}
+	dead := map[string]bool{}
+	for _, name := range nodes[:6] {
+		dead[name] = true
+	}
+	c := &fakeController{nodes: nodes, now: "a", dead: dead}
+	rot, _ := newRotator(t, c, 6)
+
+	got, err := rot.Rotate(context.Background())
+	if err != nil {
+		t.Fatalf("rotation stopped at the first batch: %v", err)
+	}
+	if got != "g" {
+		t.Fatalf("rotated to %q, want g", got)
 	}
 }
