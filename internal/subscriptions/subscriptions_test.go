@@ -164,7 +164,7 @@ func TestRenderWritesTheShapeTheToolReads(t *testing.T) {
 		Headers:  map[string]string{"X-Token": "a b"},
 	})
 
-	body, err := s.Render()
+	body, err := s.Render("")
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestRenderWritesTheShapeTheToolReads(t *testing.T) {
 func TestRenderQuotesAValueWithAQuoteInIt(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "subs.json"))
 	mustAdd(t, s, Item{ID: `the "one"`, URL: "https://sub.example.test/a"})
-	body, err := s.Render()
+	body, err := s.Render("")
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestRenderQuotesAValueWithAQuoteInIt(t *testing.T) {
 
 func TestAnEmptyListRendersAsAnEmptyList(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "subs.json"))
-	body, err := s.Render()
+	body, err := s.Render("")
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -226,5 +226,22 @@ func mustAdd(t *testing.T, s *Store, item Item) {
 	t.Helper()
 	if _, err := s.Add(item); err != nil {
 		t.Fatalf("Add(%s): %v", item.ID, err)
+	}
+}
+
+func TestRenderEmitsFetchProxy(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "subs.json"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := s.Add(Item{URL: "https://example.org/list"}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	body, err := s.Render("http://127.0.0.1:17891")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(string(body), "proxy: \"http://127.0.0.1:17891\"") {
+		t.Errorf("rendered config has no proxy line:\n%s", body)
 	}
 }

@@ -250,13 +250,14 @@ func build(cfg *config.Config) (*daemon, error) {
 			}
 			d.subscriptions = store
 			f, err := egress.NewRefresher(egress.RefreshConfig{
-				Command: cfg.Refresh.Command,
-				Sources: store,
-				Out:     cfg.Refresh.Out,
-				Check:   cfg.Refresh.Check,
-				Rotator: rot,
-				Ledger:  ledger,
-				Log:     d.log,
+				Command:    cfg.Refresh.Command,
+				Sources:    store,
+				FetchProxy: cfg.Rotation.PingProxy,
+				Out:        cfg.Refresh.Out,
+				Check:      cfg.Refresh.Check,
+				Rotator:    rot,
+				Ledger:     ledger,
+				Log:        d.log,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("egress refresh: %w", err)

@@ -24,6 +24,11 @@ type RefreshConfig struct {
 	// The gateway owns it: the panel edits it, and a file the tool also writes
 	// would be a second owner of the same answer.
 	Sources *subscriptions.Store
+	// FetchProxy is the proxy the tool fetches the subscriptions through.
+	// Providers that block data-centre addresses answer a direct request with
+	// a timeout, so the address that already reaches the panel is the only
+	// working path to them. Empty means the tool goes direct.
+	FetchProxy string
 	// Out is the directory the tool writes the profile to.
 	Out string
 	// Check is the liveness check the tool runs on every node.
@@ -160,7 +165,7 @@ func (f *Refresher) Run(ctx context.Context) (Report, error) {
 
 // run performs one refresh.
 func (f *Refresher) run(ctx context.Context) (Report, error) {
-	sources, err := f.cfg.Sources.Render()
+	sources, err := f.cfg.Sources.Render(strings.TrimSpace(f.cfg.FetchProxy))
 	if err != nil {
 		return Report{}, err
 	}
