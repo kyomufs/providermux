@@ -62,6 +62,15 @@ func (f *Refresher) CheckNow(ctx context.Context, name string) (CheckReport, err
 
 	dir := f.cfg.Out
 	buildPath := filepath.Join(dir, buildArtifact)
+	// Проверка требует собранного пула, а пул берётся из подписок. Пустой
+	// артефакт — это не ошибка оператора, а первое нажатие после установки:
+	// собираем тем же путём, что и refresh, и проверяем уже его. run здесь,
+	// а не Run: гейт CheckNow уже держит, и Run заперся бы на нём.
+	if _, err := os.Stat(buildPath); err != nil {
+		if _, err := f.run(ctx); err != nil {
+			return CheckReport{}, fmt.Errorf("egress: build before check: %w", err)
+		}
+	}
 	if name != "" {
 		tmp, err := filterBuild(buildPath, []string{name})
 		if err != nil {
@@ -70,9 +79,6 @@ func (f *Refresher) CheckNow(ctx context.Context, name string) (CheckReport, err
 		defer os.RemoveAll(tmp)
 		dir = tmp
 		buildPath = filepath.Join(tmp, buildArtifact)
-	}
-	if _, err := os.Stat(buildPath); err != nil {
-		return CheckReport{}, fmt.Errorf("egress: no build artifact to check: %w", err)
 	}
 	if err := f.runCheck(ctx, dir, buildPath, 0); err != nil {
 		return CheckReport{}, err
