@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"providermux/internal/transport"
 )
 
 // Ping modes. The controller's own delay endpoint performs a HEAD request and
@@ -113,7 +115,11 @@ func (r *Rotator) SetPing(p Ping) {
 	if r.httpClient != nil {
 		r.httpClient.CloseIdleConnections()
 	}
-	r.httpClient = pingClient(p)
+	client, err := pingClient(p)
+	if err != nil {
+		client = &http.Client{Transport: errorRoundTripper{err: err}, Timeout: p.Timeout}
+	}
+	r.httpClient = client
 }
 
 // Ping reports the live probe settings.
@@ -288,21 +294,34 @@ func (r *Rotator) selectGroup(ctx context.Context, group, name string) error {
 	return nil
 }
 
-func pingClient(p Ping) *http.Client {
-	transport := &http.Transport{
-		Proxy:               http.ProxyURL(mustURL(p.Proxy)),
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
+// pingClient builds the probe client on the same TLS path as provider traffic.
+//
+// The probe must measure the handshake the provider sees. A plain net/http
+// client sends Go's crypto/tls hello through Go's proxy path; a node that
+// passes that probe can still refuse the provider-admitted hello with a
+// transport error, and rotation then keeps choosing broken exits. The proxy
+// transport writes CONNECT itself and wraps the tunnel in the same uTLS hello
+// as the live transport, so a probe failure here is the failure the request
+// would have met.
+func pingClient(p Ping) (*http.Client, error) {
+	tr, err := transport.NewProxy(map[string]any{"url": p.Proxy})
+	if err != nil {
+		return nil, fmt.Errorf("egress: ping proxy %q: %w", p.Proxy, err)
 	}
-	return &http.Client{Transport: transport, Timeout: p.Timeout}
+	rt, err := tr.RoundTripper()
+	if err != nil {
+		return nil, fmt.Errorf("egress: ping proxy %q: %w", p.Proxy, err)
+	}
+	return &http.Client{Transport: rt, Timeout: p.Timeout}, nil
 }
 
-func mustURL(raw string) *url.URL {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return &url.URL{}
-	}
-	return u
+// errorRoundTripper makes a rejected probe configuration visible to the caller
+// instead of panicking on a nil transport. Settings are validated before they
+// reach the rotator, so this is a last safety net.
+type errorRoundTripper struct{ err error }
+
+func (e errorRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, e.err
 }
 
 // isMissingProbeSurface reports the upgrade case: the profile still has no

@@ -378,3 +378,77 @@ func TestRotationContinuesPastTheFirstBatch(t *testing.T) {
 		t.Fatalf("rotated to %q, want g", got)
 	}
 }
+
+// TestRotateReprobesFailedButNeverBurnedNode — burned is terminal and is never
+// probed again; a failed node is re-checked through the live probe before it
+// can be chosen. A node that fails that probe is passed over, which is how the
+// rotation escapes a transport that rejects the provider's TLS path.
+func TestRotateReprobesFailedButNeverBurnedNode(t *testing.T) {
+	c := &fakeController{
+		nodes: []string{"DIRECT", "failed", "burned", "live"},
+		now:   "DIRECT",
+		dead:  map[string]bool{"failed": true},
+	}
+	rot, _ := newRotator(t, c, 6)
+	if err := rot.ledger.Mark("failed", NodeFailed, "transport", 0, "tls record"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rot.ledger.Burn("burned", "provider quota exhausted"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := rot.Rotate(context.Background())
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if got != "live" {
+		t.Fatalf("rotated to %q, want live", got)
+	}
+	if len(c.probes) != 2 || c.probes[0] != "failed" || c.probes[1] != "live" {
+		t.Fatalf("probes = %v, want [failed live]", c.probes)
+	}
+}
+
+// TestPrimeKeepsHealthyFirstMember — the current node is kept when it is still
+// a healthy real node, even when it is the controller's first member. The old
+// guard rotated away from such a node on every restart.
+func TestPrimeKeepsHealthyFirstMember(t *testing.T) {
+	c := &fakeController{nodes: []string{"fast", "slow"}, now: "fast"}
+	rot, _ := newRotator(t, c, 6)
+
+	got, err := rot.Prime(context.Background())
+	if err != nil {
+		t.Fatalf("Prime: %v", err)
+	}
+	if got != "fast" {
+		t.Fatalf("Prime chose %q, want the healthy current node fast", got)
+	}
+	if len(c.chosen) != 0 {
+		t.Fatalf("Prime moved the selector: %v", c.chosen)
+	}
+}
+
+// TestPrimeMovesOffFailedCurrentNode — a failed current node is re-probed, but
+// when that probe fails Prime must move to the next live exit.
+func TestPrimeMovesOffFailedCurrentNode(t *testing.T) {
+	c := &fakeController{
+		nodes: []string{"DIRECT", "failed", "live"},
+		now:   "failed",
+		dead:  map[string]bool{"failed": true},
+	}
+	rot, _ := newRotator(t, c, 6)
+	if err := rot.ledger.Mark("failed", NodeFailed, "transport", 0, "tls record"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := rot.Prime(context.Background())
+	if err != nil {
+		t.Fatalf("Prime: %v", err)
+	}
+	if got != "live" {
+		t.Fatalf("Prime chose %q, want live", got)
+	}
+	if len(c.probes) != 2 || c.probes[0] != "failed" || c.probes[1] != "live" {
+		t.Fatalf("probes = %v, want [failed live]", c.probes)
+	}
+}

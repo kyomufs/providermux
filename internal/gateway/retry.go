@@ -40,6 +40,15 @@ func (p RetryPolicy) attempts() int {
 // request.
 const rotationRefreshTimeout = 5 * time.Second
 
+// transportRotationTimeout bounds one probe walk after a transport failure.
+//
+// A rotation walks several nodes and each probe has its own timeout; the
+// five-second address re-read budget would cut the walk off after one slow
+// candidate while healthy nodes remain further down the list. The rotator
+// carries the same thirty-second bound, so this wrapper lets the walk finish
+// its own budget instead of ending it early.
+const transportRotationTimeout = 30 * time.Second
+
 // rotationTries bounds how many nodes one rotation walks through.
 //
 // A NODE IS NOT AN ADDRESS, and this is measured, not supposed: three different
@@ -91,7 +100,7 @@ func (h *Handler) rotateAfterTransport(ctx context.Context, id provider.ID) bool
 	if h.Rotate == nil {
 		return false
 	}
-	cctx, cancel := context.WithTimeout(ctx, rotationRefreshTimeout)
+	cctx, cancel := context.WithTimeout(ctx, transportRotationTimeout)
 	defer cancel()
 	next, err := h.Rotate(cctx)
 	if err != nil {

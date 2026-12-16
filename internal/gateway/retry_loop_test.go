@@ -800,3 +800,78 @@ func TestTheQuotaWalkIsBoundedInTime(t *testing.T) {
 		t.Fatalf("the walk took %s, want a bounded refusal", elapsed)
 	}
 }
+
+// TestProxyModeTransportVerdictNamesTheRequestNode — a transport verdict must
+// name the node the failed request travelled through, not whichever node the
+// selector points at after a concurrent rotation.
+func TestProxyModeTransportVerdictNamesTheRequestNode(t *testing.T) {
+	var hits, failures, blind atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		streamHandler(w)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 1, Delay: time.Millisecond}
+	h.Proxy = func() bool { return true }
+	h.Addresses = &switchingAddress{addr: "203.0.113.7"}
+	var current atomic.Value
+	current.Store("old-node")
+	h.Current = func() string { return current.Load().(string) }
+	h.Fail = func(context.Context, string) error { blind.Add(1); return nil }
+	h.FailNode = func(_ context.Context, name, _ string) error {
+		failures.Add(1)
+		if name != "old-node" {
+			t.Errorf("failed node = %q, want old-node", name)
+		}
+		return nil
+	}
+	h.Rotate = func(context.Context) (string, error) {
+		current.Store("new-node")
+		return "new-node", nil
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := failures.Load(); got != 1 {
+		t.Fatalf("node verdicts = %d, want 1", got)
+	}
+	if got := blind.Load(); got != 0 {
+		t.Fatalf("blind Fail calls = %d, want 0", got)
+	}
+}
+
+// TestProxyModeDoesNotRepeatAFailedRotation — when the walk finds no live node
+// the request reports the transport failure; it must not invoke the rotator a
+// second time for the same attempt and spend another full probe budget.
+func TestProxyModeDoesNotRepeatAFailedRotation(t *testing.T) {
+	var rotations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+
+	h, p, _ := newTestHandler(t, upstream)
+	p.classif = quotaProvider(t, upstream).classif
+	h.Retry = RetryPolicy{Attempts: 1, Delay: time.Millisecond}
+	h.Proxy = func() bool { return true }
+	h.Addresses = &switchingAddress{addr: "203.0.113.7"}
+	h.Rotate = func(context.Context) (string, error) {
+		rotations.Add(1)
+		return "", errors.New("no live node")
+	}
+
+	rec := postChat(t, h, chatRequest)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if got := rotations.Load(); got != 1 {
+		t.Fatalf("rotations = %d, want 1", got)
+	}
+}

@@ -770,17 +770,19 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, p provider.Pro
 			// transport failure. The same applies to the counters — a broken
 			// path is not the provider refusing.
 			h.warn("provider %q: connection: %v", p.ID(), err)
-			if attempt < limit && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.proxyHops(p.ID()) {
-				if h.Fail != nil {
-					if ferr := h.Fail(r.Context(), "transport: "+err.Error()); ferr != nil {
-						h.warn("provider %q: marking the dead exit: %v", p.ID(), ferr)
-					}
+			proxyFailure := attempt < limit && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.proxyHops(p.ID())
+			if proxyFailure {
+				// Name the node THIS request travelled through. A concurrent
+				// request may already have rotated the group, and a blind Fail
+				// would condemn the healthy node it moved to.
+				if ferr := h.failNode(r.Context(), node, "transport: "+err.Error()); ferr != nil {
+					h.warn("provider %q: marking the dead exit: %v", p.ID(), ferr)
 				}
 				if h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
 					continue
 				}
 			}
-			if attempt < attempts && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
+			if !proxyFailure && attempt < attempts && !h.directMode(p.ID()) && h.rotationAllowed(p.ID()) && h.rotateAfterTransport(r.Context(), p.ID()) && h.backoff(r.Context(), attempt) {
 				continue
 			}
 			if attempt < attempts && h.backoff(r.Context(), attempt) {

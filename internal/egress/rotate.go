@@ -156,7 +156,11 @@ func NewRotator(cfg RotatorConfig) (*Rotator, error) {
 		ledger:     ledger,
 		client:     &http.Client{},
 	}
-	r.httpClient = pingClient(ping)
+	client, err := pingClient(ping)
+	if err != nil {
+		return nil, err
+	}
+	r.httpClient = client
 	return r, nil
 }
 
@@ -254,6 +258,10 @@ func (r *Rotator) byDelay(all []string, exclude string) []string {
 }
 
 // blocked reports whether the ledger holds a verdict against the node.
+//
+// Only burned is terminal for selection. A failed node is re-probed before it
+// can be chosen again: transport failures can be transient, while a node that
+// still refuses the probe is passed over by the walk.
 func (r *Rotator) blocked(name string) bool {
 	rec, ok := r.ledger.Get(name)
 	return ok && rec.State == NodeBurned
@@ -282,18 +290,30 @@ func (r *Rotator) Prime(ctx context.Context) (string, error) {
 		return all[0], nil
 	}
 	p := r.Ping()
-	home := all[0]
-	if now != "" && now != home && !r.blocked(now) {
+	// Keep the current real node when it still answers. The old guard skipped
+	// it whenever it happened to be the first controller member, which rotated
+	// away from a healthy exit on every restart. DIRECT is not a real proxy
+	// exit, so when alternatives exist it is not kept.
+	triedCurrent := false
+	if now != "" && !strings.EqualFold(now, "DIRECT") && !r.blocked(now) {
+		triedCurrent = true
 		if delay, err := r.measure(ctx, now, p); err == nil {
 			_ = r.ledger.Mark(now, NodeOK, "ping:"+p.Mode, delay, "")
 			r.setCurrent(now)
 			return now, nil
 		}
 	}
+	exclude := ""
+	if triedCurrent {
+		exclude = now
+	}
 	tried := 0
-	for _, name := range r.byDelay(all, home) {
+	for _, name := range r.byDelay(all, exclude) {
 		if tried >= r.probeCount {
 			break
+		}
+		if strings.EqualFold(name, "DIRECT") {
+			continue
 		}
 		tried++
 		delay, err := r.measure(ctx, name, p)
