@@ -962,3 +962,36 @@ func TestProviderTypeFallsBackToTheSectionName(t *testing.T) {
 		t.Fatalf("ProviderType = %q, want the declared type", got)
 	}
 }
+
+// TestLegacyCleanupKeepsTheGlobalEnableDefault — an old flat cleanup file never
+// repeated "enable": true because the global default supplied it. Upgrading
+// must not disable logs or egress that the old file configured by days alone.
+func TestLegacyCleanupKeepsTheGlobalEnableDefault(t *testing.T) {
+	paths := writeConfig(t, `{"cleanup":{"interval":"1h","stats_days":7,"logs_days":3,"egress_days":2}}`)
+	c, err := LoadFrom(paths)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !c.Cleanup.Stats.Enabled() || !c.Cleanup.Logs.Enabled() || !c.Cleanup.Egress.Enabled() {
+		t.Fatalf("legacy schedule disabled one of its stores: %+v", c.Cleanup)
+	}
+	if c.Cleanup.Logs.Days != 3 || c.Cleanup.Logs.Interval != time.Hour {
+		t.Fatalf("legacy logs schedule = %+v, want 3 days every hour", c.Cleanup.Logs)
+	}
+}
+
+// TestNestedCleanupOverridesLegacy — the panel writes the nested form, and its
+// explicit enable flag wins over the legacy default.
+func TestNestedCleanupOverridesLegacy(t *testing.T) {
+	paths := writeConfig(t, `{"cleanup":{"stats_days":7,"logs":{"enable":false,"interval":"2h","days":4}}}`)
+	c, err := LoadFrom(paths)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if c.Cleanup.Logs.Enable {
+		t.Fatalf("nested logs.enable=false was overridden by the legacy default: %+v", c.Cleanup.Logs)
+	}
+	if c.Cleanup.Stats.Days != 7 || !c.Cleanup.Stats.Enabled() {
+		t.Fatalf("legacy stats schedule = %+v, want enabled for 7 days", c.Cleanup.Stats)
+	}
+}

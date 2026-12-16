@@ -9,11 +9,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"providermux/internal/capability"
 	"providermux/internal/config"
 	"providermux/internal/provider"
 )
+
+// configDocMu serializes read-modify-write updates of the raw config file.
+// The settings handlers touch different top-level keys, yet each rewrite starts
+// from the whole document; without this lock two concurrent saves can silently
+// drop one another's section.
+var configDocMu sync.Mutex
 
 // UpdateOptionRequest defines an on-the-fly option modification request.
 type UpdateOptionRequest struct {
@@ -336,6 +343,8 @@ func readConfigDoc(path string) (map[string]any, error) {
 }
 
 func persistGlobalOption(path, key, value string) error {
+	configDocMu.Lock()
+	defer configDocMu.Unlock()
 	doc, err := readConfigDoc(path)
 	if err != nil {
 		return err
@@ -350,6 +359,8 @@ func persistGlobalOption(path, key, value string) error {
 }
 
 func persistProviderOption(path, prov, key, value string) error {
+	configDocMu.Lock()
+	defer configDocMu.Unlock()
 	doc, err := readConfigDoc(path)
 	if err != nil {
 		return err

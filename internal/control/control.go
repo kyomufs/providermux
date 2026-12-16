@@ -32,6 +32,7 @@ import (
 	"providermux/internal/provider"
 	"providermux/internal/state"
 	"providermux/internal/subscriptions"
+	"providermux/internal/update"
 	"providermux/internal/webui"
 )
 
@@ -86,6 +87,12 @@ type Handler struct {
 
 	// StartTime — when the daemon was started.
 	StartTime time.Time
+
+	// Version, Commit and Updater describe the running build and answer the
+	// update question. Updater may be nil when the build has no revision.
+	Version string
+	Commit  string
+	Updater *update.Checker
 }
 
 // Routes registers the routes.
@@ -115,6 +122,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleDataClear(w, r)
 	case "data/cleanup":
 		h.handleDataCleanup(w, r)
+	case "update":
+		h.handleUpdate(w, r)
 	case "logs":
 		h.handleLogs(w, r)
 	case "models":

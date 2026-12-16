@@ -26,6 +26,9 @@
           providermux = pkgs.callPackage ./nix/package.nix {
             src = self;
             inherit version;
+            # A clean flake checkout knows its revision; a fetched Nix source
+            # has no .git, so the package also accepts the pin from its caller.
+            commit = self.rev or "";
           };
         in {
           default = providermux;

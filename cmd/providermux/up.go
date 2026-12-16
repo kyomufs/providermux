@@ -23,6 +23,7 @@ import (
 	"providermux/internal/state"
 	"providermux/internal/subscriptions"
 	"providermux/internal/transport"
+	"providermux/internal/update"
 	"providermux/internal/webui"
 )
 
@@ -95,7 +96,7 @@ func build(cfg *config.Config) (*daemon, error) {
 	d.log = logger
 
 	// The state.
-	st, err := state.OpenWithRetention(cfg.Paths.StateFile, cfg.Cleanup.StatsDays)
+	st, err := state.OpenWithRetention(cfg.Paths.StateFile, cfg.Cleanup.Stats.RetentionDays())
 	if err != nil {
 		// A corrupted file does not block the start: the counters are for
 		// reference only.
@@ -364,6 +365,9 @@ func (d *daemon) buildHandler() http.Handler {
 		Subscriptions: d.subscriptions,
 		Egress:        d.egress,
 		StartTime:     time.Now(),
+		Version:       version(),
+		Commit:        commit(),
+		Updater:       update.NewChecker(commit()),
 	}
 	ctrl.Routes(root)
 
@@ -549,13 +553,26 @@ func (d *daemon) serve(ctx context.Context) error {
 func (d *daemon) runCleanup(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-	var last time.Time
+	last := make(map[string]time.Time)
 	for {
 		p := d.cfg.Snapshot().Cleanup
 		now := time.Now()
-		if p.Enable && p.Interval > 0 && (last.IsZero() || now.Sub(last) >= p.Interval) {
-			d.cleanupOnce(now, p)
-			last = now
+		for _, target := range []struct {
+			name string
+			item config.CleanupItem
+		}{
+			{"stats", p.Stats},
+			{"logs", p.Logs},
+			{"egress", p.Egress},
+		} {
+			if !target.item.Enabled() {
+				continue
+			}
+			if prev, ok := last[target.name]; ok && now.Sub(prev) < target.item.Interval {
+				continue
+			}
+			d.cleanupItem(now, target.name, target.item)
+			last[target.name] = now
 		}
 		select {
 		case <-ctx.Done():
@@ -565,36 +582,47 @@ func (d *daemon) runCleanup(ctx context.Context) {
 	}
 }
 
-func (d *daemon) cleanupOnce(now time.Time, p config.CleanupPolicy) {
-	removedStats, removedLogs, removedEgress := 0, 0, 0
-	if d.state != nil {
-		n, err := d.state.Prune()
-		if err != nil && d.log != nil {
-			d.log.Warn("cleanup: statistics: %v", err)
+func (d *daemon) cleanupItem(now time.Time, id string, item config.CleanupItem) {
+	if !item.Enabled() {
+		return
+	}
+	removed := 0
+	unit := ""
+	switch id {
+	case "stats":
+		unit = "stats days"
+		if d.state != nil {
+			n, err := d.state.Prune()
+			if err != nil && d.log != nil {
+				d.log.Warn("cleanup: statistics: %v", err)
+			}
+			removed = n
 		}
-		removedStats = n
-	}
-	logPath := d.cfg.Paths.LogFile
-	if d.log != nil && d.log.Path() != "" {
-		logPath = d.log.Path()
-	}
-	if logPath != "" && p.LogsDays > 0 {
-		n, err := state.PruneLogs(logPath, time.Duration(p.LogsDays)*24*time.Hour)
-		if err != nil && d.log != nil {
-			d.log.Warn("cleanup: logs: %v", err)
+	case "logs":
+		unit = "log generations"
+		logPath := d.cfg.Paths.LogFile
+		if d.log != nil && d.log.Path() != "" {
+			logPath = d.log.Path()
 		}
-		removedLogs = n
-	}
-	if d.ledger != nil && p.EgressDays > 0 {
-		n, err := d.ledger.Prune(now, time.Duration(p.EgressDays)*24*time.Hour)
-		if err != nil && d.log != nil {
-			d.log.Warn("cleanup: egress ledger: %v", err)
+		if logPath != "" {
+			n, err := state.PruneLogs(logPath, time.Duration(item.Days)*24*time.Hour)
+			if err != nil && d.log != nil {
+				d.log.Warn("cleanup: logs: %v", err)
+			}
+			removed = n
 		}
-		removedEgress = n
+	case "egress":
+		unit = "exit records"
+		if d.ledger != nil {
+			n, err := d.ledger.Prune(now, time.Duration(item.Days)*24*time.Hour)
+			if err != nil && d.log != nil {
+				d.log.Warn("cleanup: egress ledger: %v", err)
+			}
+			removed = n
+		}
 	}
-	if (removedStats+removedLogs+removedEgress) > 0 && d.log != nil {
-		d.log.Info("cleanup: removed %d stats days, %d log generations, %d exit records",
-			removedStats, removedLogs, removedEgress)
+	if removed > 0 && d.log != nil {
+		d.log.Info("cleanup: removed %d %s", removed, unit)
 	}
 }
 
@@ -635,8 +663,25 @@ func cmdUp(args []string) error {
 	return d.serve(ctx)
 }
 
-// buildVersion is injected at build time through -ldflags.
-var buildVersion string
+// buildVersion and buildCommit are injected at build time through -ldflags.
+var buildVersion, buildCommit string
+
+// commit reports the full git revision of the build. The injected value wins
+// because a fetched Nix source tree has no .git for the toolchain to stamp.
+// A plain go build falls back to the embedded VCS stamp.
+func commit() string {
+	if buildCommit != "" {
+		return buildCommit
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && s.Value != "" {
+				return s.Value
+			}
+		}
+	}
+	return ""
+}
 
 // version reports the build version.
 //

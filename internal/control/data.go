@@ -25,17 +25,22 @@ type DataItem struct {
 	Clearable bool   `json:"clearable"`
 }
 
-// CleanupView is the JSON form of the retention schedule.
+// CleanupItemView is the JSON form of one store's retention schedule.
 //
 // The interval travels as a Go duration string: the panel already reads that
 // notation from the options page, and a number of nanoseconds would be a unit
 // nobody could type back.
+type CleanupItemView struct {
+	Enable   bool   `json:"enable"`
+	Interval string `json:"interval"`
+	Days     int    `json:"days"`
+}
+
+// CleanupView is the JSON form of the retention schedule, one block per store.
 type CleanupView struct {
-	Enable     bool   `json:"enable"`
-	Interval   string `json:"interval"`
-	StatsDays  int    `json:"stats_days"`
-	LogsDays   int    `json:"logs_days"`
-	EgressDays int    `json:"egress_days"`
+	Stats  CleanupItemView `json:"stats"`
+	Logs   CleanupItemView `json:"logs"`
+	Egress CleanupItemView `json:"egress"`
 }
 
 // DataOverview is the answer of GET data and of the clear action.
@@ -45,12 +50,13 @@ type DataOverview struct {
 }
 
 func cleanupView(p config.CleanupPolicy) CleanupView {
+	item := func(i config.CleanupItem) CleanupItemView {
+		return CleanupItemView{Enable: i.Enable, Interval: i.Interval.String(), Days: i.Days}
+	}
 	return CleanupView{
-		Enable:     p.Enable,
-		Interval:   p.Interval.String(),
-		StatsDays:  p.StatsDays,
-		LogsDays:   p.LogsDays,
-		EgressDays: p.EgressDays,
+		Stats:  item(p.Stats),
+		Logs:   item(p.Logs),
+		Egress: item(p.Egress),
 	}
 }
 
@@ -189,35 +195,118 @@ func (h *Handler) handleDataClear(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// cleanupUpdate uses pointers so a partial body only changes the fields it names.
+// cleanupItemUpdate uses pointers so a partial body only changes the fields it
+// names.
+type cleanupItemUpdate struct {
+	Enable   *bool   `json:"enable"`
+	Interval *string `json:"interval"`
+	Days     *int    `json:"days"`
+}
+
+// cleanupUpdate accepts the per-item form used by the panel, a nested full
+// schedule, and the flat legacy form so an old client keeps working.
 type cleanupUpdate struct {
-	Enable     *bool   `json:"enable"`
-	Interval   *string `json:"interval"`
-	StatsDays  *int    `json:"stats_days"`
-	LogsDays   *int    `json:"logs_days"`
-	EgressDays *int    `json:"egress_days"`
+	Item       string             `json:"item"`
+	Enable     *bool              `json:"enable"`
+	Interval   *string            `json:"interval"`
+	Days       *int               `json:"days"`
+	StatsDays  *int               `json:"stats_days"`
+	LogsDays   *int               `json:"logs_days"`
+	EgressDays *int               `json:"egress_days"`
+	Stats      *cleanupItemUpdate `json:"stats"`
+	Logs       *cleanupItemUpdate `json:"logs"`
+	Egress     *cleanupItemUpdate `json:"egress"`
 }
 
 func validateCleanup(p config.CleanupPolicy) error {
-	if p.Interval <= 0 {
-		return fmt.Errorf("cleanup.interval must be positive")
-	}
 	for _, d := range []struct {
 		name string
-		days int
+		item config.CleanupItem
 	}{
-		{"cleanup.stats_days", p.StatsDays},
-		{"cleanup.logs_days", p.LogsDays},
-		{"cleanup.egress_days", p.EgressDays},
+		{"stats", p.Stats},
+		{"logs", p.Logs},
+		{"egress", p.Egress},
 	} {
-		if d.days < 0 || d.days > config.MaxRetentionDays {
-			return fmt.Errorf("%s must be between 0 and %d", d.name, config.MaxRetentionDays)
+		if d.item.Interval <= 0 {
+			return fmt.Errorf("cleanup.%s.interval must be positive", d.name)
+		}
+		if d.item.Days < 0 || d.item.Days > config.MaxRetentionDays {
+			return fmt.Errorf("cleanup.%s.days must be between 0 and %d", d.name, config.MaxRetentionDays)
 		}
 	}
 	return nil
 }
 
+func applyCleanupItem(dst *config.CleanupItem, name string, u cleanupItemUpdate) error {
+	if u.Enable != nil {
+		dst.Enable = *u.Enable
+	}
+	if u.Days != nil {
+		dst.Days = *u.Days
+	}
+	if u.Interval != nil {
+		d, err := time.ParseDuration(*u.Interval)
+		if err != nil {
+			return fmt.Errorf("invalid cleanup.%s.interval %q: %v", name, *u.Interval, err)
+		}
+		dst.Interval = d
+	}
+	return nil
+}
+
+func applyCleanupPolicy(src cleanupUpdate, policy config.CleanupPolicy) (config.CleanupPolicy, error) {
+	next := policy
+	if src.Item != "" {
+		item, ok := next.CleanupItemByID(src.Item)
+		if !ok {
+			return policy, fmt.Errorf("unknown data item %q", src.Item)
+		}
+		if err := applyCleanupItem(&item, src.Item, cleanupItemUpdate{Enable: src.Enable, Interval: src.Interval, Days: src.Days}); err != nil {
+			return policy, err
+		}
+		next, _ = next.WithCleanupItem(src.Item, item)
+		return next, nil
+	}
+
+	// The flat legacy keys applied to every store at once.
+	for _, raw := range []struct {
+		name string
+		days *int
+	}{
+		{"stats", src.StatsDays},
+		{"logs", src.LogsDays},
+		{"egress", src.EgressDays},
+	} {
+		item, _ := next.CleanupItemByID(raw.name)
+		if err := applyCleanupItem(&item, raw.name, cleanupItemUpdate{Enable: src.Enable, Interval: src.Interval, Days: raw.days}); err != nil {
+			return policy, err
+		}
+		next, _ = next.WithCleanupItem(raw.name, item)
+	}
+
+	for _, nested := range []struct {
+		name string
+		u    *cleanupItemUpdate
+	}{
+		{"stats", src.Stats},
+		{"logs", src.Logs},
+		{"egress", src.Egress},
+	} {
+		if nested.u == nil {
+			continue
+		}
+		item, _ := next.CleanupItemByID(nested.name)
+		if err := applyCleanupItem(&item, nested.name, *nested.u); err != nil {
+			return policy, err
+		}
+		next, _ = next.WithCleanupItem(nested.name, item)
+	}
+	return next, nil
+}
+
 func persistSection(path, key string, value any) error {
+	configDocMu.Lock()
+	defer configDocMu.Unlock()
 	doc, err := readConfigDoc(path)
 	if err != nil {
 		return err
@@ -241,26 +330,10 @@ func (h *Handler) handleDataCleanup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body: " + err.Error()})
 		return
 	}
-	next := h.cleanupPolicy()
-	if req.Enable != nil {
-		next.Enable = *req.Enable
-	}
-	if req.Interval != nil {
-		d, err := time.ParseDuration(*req.Interval)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid cleanup.interval %q: %v", *req.Interval, err)})
-			return
-		}
-		next.Interval = d
-	}
-	if req.StatsDays != nil {
-		next.StatsDays = *req.StatsDays
-	}
-	if req.LogsDays != nil {
-		next.LogsDays = *req.LogsDays
-	}
-	if req.EgressDays != nil {
-		next.EgressDays = *req.EgressDays
+	next, err := applyCleanupPolicy(req, h.cleanupPolicy())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	if err := validateCleanup(next); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -281,27 +354,34 @@ func (h *Handler) handleDataCleanup(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Config.SetCleanup(next)
 	if h.State != nil {
-		if err := h.State.SetRetention(next.StatsDays); err != nil {
+		if err := h.State.SetRetention(next.Stats.RetentionDays()); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"error": "the schedule was saved, but the statistics could not be trimmed: " + err.Error(),
 			})
 			return
 		}
 	}
-	h.info("data: cleanup schedule updated (enable=%t interval=%s stats_days=%d logs_days=%d egress_days=%d)",
-		next.Enable, next.Interval, next.StatsDays, next.LogsDays, next.EgressDays)
+	h.info("data: cleanup schedule updated (stats=%t/%s/%dd logs=%t/%s/%dd egress=%t/%s/%dd)",
+		next.Stats.Enable, next.Stats.Interval, next.Stats.Days,
+		next.Logs.Enable, next.Logs.Interval, next.Logs.Days,
+		next.Egress.Enable, next.Egress.Interval, next.Egress.Days)
 	writeJSON(w, http.StatusOK, h.dataOverview())
 }
 
 // cleanupShapeFromPolicy keeps the persisted key names identical to what the
 // configuration loader reads back.
 func cleanupShapeFromPolicy(p config.CleanupPolicy) map[string]any {
+	item := func(i config.CleanupItem) map[string]any {
+		return map[string]any{
+			"enable":   i.Enable,
+			"interval": i.Interval.String(),
+			"days":     i.Days,
+		}
+	}
 	return map[string]any{
-		"enable":      p.Enable,
-		"interval":    p.Interval.String(),
-		"stats_days":  p.StatsDays,
-		"logs_days":   p.LogsDays,
-		"egress_days": p.EgressDays,
+		"stats":  item(p.Stats),
+		"logs":   item(p.Logs),
+		"egress": item(p.Egress),
 	}
 }
 
@@ -312,6 +392,33 @@ type LogFileInfo struct {
 	Size     int64  `json:"size"`
 	Modified int64  `json:"modified"`
 	Current  bool   `json:"current"`
+}
+
+// readAllLogs returns the newest matching entries across every existing log
+// generation, oldest first. Each file is read with the same limit so a busy
+// current file cannot hide entries in an older generation.
+func readAllLogs(paths []string, level, search string, limit int) ([]state.LogEntry, bool, int64, error) {
+	entries := make([]state.LogEntry, 0)
+	truncated := false
+	var scanned int64
+	// paths is newest-first; read oldest-first so the concatenated slice stays
+	// in chronological order.
+	for i := len(paths) - 1; i >= 0; i-- {
+		page, err := state.ReadLog(paths[i], level, search, limit)
+		if err != nil {
+			return nil, false, scanned, err
+		}
+		scanned += page.Scanned
+		if page.Truncated {
+			truncated = true
+		}
+		entries = append(entries, page.Entries...)
+	}
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+		truncated = true
+	}
+	return entries, truncated, scanned, nil
 }
 
 func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -338,13 +445,19 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	selected := 0
+	allFiles := false
 	if raw := strings.TrimSpace(q.Get("file")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 || n >= len(files) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown log file"})
-			return
+		if strings.EqualFold(raw, "all") {
+			allFiles = true
+			selected = -1
+		} else {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n >= len(files) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown log file"})
+				return
+			}
+			selected = n
 		}
-		selected = n
 	}
 	limit := 200
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
@@ -367,12 +480,21 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.TrimSpace(q.Get("q"))
 
-	page, err := state.ReadLog(paths[selected], level, search, limit)
+	var entries []state.LogEntry
+	var truncated bool
+	var scanned int64
+	var err error
+	if allFiles {
+		entries, truncated, scanned, err = readAllLogs(paths, level, search, limit)
+	} else {
+		page, readErr := state.ReadLog(paths[selected], level, search, limit)
+		err = readErr
+		entries, truncated, scanned = page.Entries, page.Truncated, page.Scanned
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	entries := page.Entries
 	if entries == nil {
 		entries = []state.LogEntry{}
 	}
@@ -383,7 +505,7 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"search":    search,
 		"limit":     limit,
 		"entries":   entries,
-		"truncated": page.Truncated,
-		"scanned":   page.Scanned,
+		"truncated": truncated,
+		"scanned":   scanned,
 	})
 }

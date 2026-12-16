@@ -105,3 +105,94 @@ func TestPruneLogsDropsOldRotationsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLogFileSizeIgnoresStrayGenerations(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.log")
+	for _, name := range []string{"app.log", "app.log.1", "app.log.4", "app.log.old", "app.log.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bytes, files, err := LogFileSize(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the current file and the managed .1 generation count: ClearLog does
+	// not remove the rest, so their bytes must not look reclaimable.
+	if files != 2 || bytes != 2 {
+		t.Fatalf("files=%d bytes=%d, want 2/2", files, bytes)
+	}
+}
+
+func TestReadLogKeepsLineAtWindowBoundary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	const window = 4 << 20
+	first := "2026-12-16 09:00:00.000 INFO ancient first\n"
+	target := "2026-12-16 09:00:01.000 INFO boundary target\n"
+	filler := "2026-12-16 09:00:02.000 INFO pad pad pad pad\n"
+	rest := target
+	if n := (window - len(rest)) / len(filler); n > 0 {
+		rest += strings.Repeat(filler, n)
+	}
+	// Pad the last line with spaces so the window starts exactly after the
+	// first newline, not in the middle of a line.
+	if pad := window - len(rest); pad > 0 {
+		rest += strings.Repeat("x", pad-1) + "\n"
+	}
+	content := first + rest
+	if len(content) != window+len(first) {
+		t.Fatalf("fixture size = %d, want %d", len(content), window+len(first))
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := ReadLog(path, "INFO", "boundary target", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Entries) != 1 || page.Entries[0].Message != "boundary target" {
+		t.Fatalf("first line of the window was lost: %+v", page.Entries)
+	}
+	if page.Truncated {
+		t.Fatal("no older line matches, so the page must not claim truncation")
+	}
+}
+
+func TestReadLogTruncatedOnlyWhenOlderLineMatches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	const window = 4 << 20
+	old := "2026-12-16 08:00:00.000 INFO ancient marker\n"
+	filler := "2026-12-16 09:00:02.000 INFO pad pad pad pad\n"
+	rest := "2026-12-16 10:00:00.000 INFO recent marker\n"
+	if n := (window - len(rest)) / len(filler); n > 0 {
+		rest += strings.Repeat(filler, n)
+	}
+	if pad := window - len(rest); pad > 0 {
+		rest += strings.Repeat("x", pad-1) + "\n"
+	}
+	content := old + rest
+	if len(content) != window+len(old) {
+		t.Fatalf("fixture size = %d, want %d", len(content), window+len(old))
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	recent, err := ReadLog(path, "INFO", "recent marker", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recent.Truncated {
+		t.Fatal("an older non-matching line must not mark the page truncated")
+	}
+
+	ancient, err := ReadLog(path, "INFO", "ancient marker", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ancient.Entries) != 0 || !ancient.Truncated {
+		t.Fatalf("older matching line must be reported as truncated: %+v", ancient)
+	}
+}

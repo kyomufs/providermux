@@ -256,23 +256,73 @@ func (p RefreshPolicy) Enabled() bool {
 	return p.Enable && p.Interval > 0 && p.Out != ""
 }
 
-// CleanupPolicy is the retention schedule for the data the daemon accumulates.
+// CleanupItem is the retention schedule of one accumulated store.
 //
 // WHY DAYS AND NOT SIZES. The operator's question is "how long do I keep
 // history", not "how many megabytes"; a size cap on a log makes the window
 // depend on traffic, which is exactly the variable nobody wants to reason
 // about. Zero days means keep forever — clearing is then a manual action.
-type CleanupPolicy struct {
-	// Enable runs the janitor on Interval.
+//
+// Each store carries its own enable flag and interval: deleting statistics
+// promptly must not force the same schedule onto verdicts or log rotations.
+type CleanupItem struct {
+	// Enable runs this item's cleanup on Interval.
 	Enable bool
-	// Interval is how often the janitor looks for expired data.
+	// Interval is how often the janitor looks for expired records of this item.
 	Interval time.Duration
-	// StatsDays is the retention of the daily statistics.
-	StatsDays int
-	// LogsDays is the retention of rotated log generations.
-	LogsDays int
-	// EgressDays is the retention of the exit verdict ledger.
-	EgressDays int
+	// Days is the retention window. Zero means keep forever.
+	Days int
+}
+
+// Enabled reports whether the item has a usable retention window and schedule.
+func (i CleanupItem) Enabled() bool {
+	return i.Enable && i.Interval > 0 && i.Days > 0
+}
+
+// RetentionDays is the window passed to stores that trim on write. A disabled
+// item reports zero so a manual write never deletes data the operator opted
+// out of pruning.
+func (i CleanupItem) RetentionDays() int {
+	if !i.Enable || i.Days <= 0 {
+		return 0
+	}
+	return i.Days
+}
+
+// CleanupPolicy is the per-store retention schedule for accumulated data.
+type CleanupPolicy struct {
+	Stats  CleanupItem
+	Logs   CleanupItem
+	Egress CleanupItem
+}
+
+// CleanupItemByID returns the item with the given control-API identifier.
+func (p CleanupPolicy) CleanupItemByID(id string) (CleanupItem, bool) {
+	switch id {
+	case "stats":
+		return p.Stats, true
+	case "logs":
+		return p.Logs, true
+	case "egress":
+		return p.Egress, true
+	default:
+		return CleanupItem{}, false
+	}
+}
+
+// WithCleanupItem returns a copy of the policy with one item replaced.
+func (p CleanupPolicy) WithCleanupItem(id string, item CleanupItem) (CleanupPolicy, bool) {
+	switch id {
+	case "stats":
+		p.Stats = item
+	case "logs":
+		p.Logs = item
+	case "egress":
+		p.Egress = item
+	default:
+		return p, false
+	}
+	return p, true
 }
 
 // Config — the fully resolved configuration.
@@ -772,11 +822,9 @@ func Default() *Config {
 	}
 	c.Refresh = RefreshPolicy{Interval: DefaultRefreshInterval, Command: DefaultRefreshCommand, Check: DefaultRefreshCheck}
 	c.Cleanup = CleanupPolicy{
-		Enable:     true,
-		Interval:   DefaultCleanupInterval,
-		StatsDays:  DefaultStatsDays,
-		LogsDays:   0,
-		EgressDays: 0,
+		Stats:  CleanupItem{Enable: true, Interval: DefaultCleanupInterval, Days: DefaultStatsDays},
+		Logs:   CleanupItem{Enable: false, Interval: DefaultCleanupInterval, Days: 0},
+		Egress: CleanupItem{Enable: false, Interval: DefaultCleanupInterval, Days: 0},
 	}
 	return c
 }
@@ -907,13 +955,27 @@ type refreshShape struct {
 	Check         *string `json:"check"`
 }
 
+// cleanupItemShape is the file form of one CleanupItem.
+type cleanupItemShape struct {
+	Enable   *bool   `json:"enable"`
+	Interval *string `json:"interval"`
+	Days     *int    `json:"days"`
+}
+
 // cleanupShape is the file form of CleanupPolicy.
+//
+// The flat legacy keys are still accepted so an existing configuration keeps
+// working after the upgrade; nested per-item settings take precedence over
+// them. The panel writes only the nested form.
 type cleanupShape struct {
-	Enable     *bool   `json:"enable"`
-	Interval   *string `json:"interval"`
-	StatsDays  *int    `json:"stats_days"`
-	LogsDays   *int    `json:"logs_days"`
-	EgressDays *int    `json:"egress_days"`
+	Enable     *bool             `json:"enable"`
+	Interval   *string           `json:"interval"`
+	StatsDays  *int              `json:"stats_days"`
+	LogsDays   *int              `json:"logs_days"`
+	EgressDays *int              `json:"egress_days"`
+	Stats      *cleanupItemShape `json:"stats"`
+	Logs       *cleanupItemShape `json:"logs"`
+	Egress     *cleanupItemShape `json:"egress"`
 }
 
 // applyFile layers the file over the built-in values.
@@ -1059,24 +1121,59 @@ func (c *Config) applyFile(path string) error {
 
 	if shape.Cleanup != nil {
 		cl := shape.Cleanup
-		if cl.Enable != nil {
-			c.Cleanup.Enable = *cl.Enable
-		}
+		// A pre-nested file had one global enable flag whose default was true.
+		// Preserve that default when any legacy cleanup field appears, or an
+		// old "logs_days": 3 would silently stop being cleaned after upgrade.
+		legacyPresent := cl.Enable != nil || cl.Interval != nil || cl.StatsDays != nil ||
+			cl.LogsDays != nil || cl.EgressDays != nil
+		var legacyInterval time.Duration
+		hasLegacyInterval := false
 		if cl.Interval != nil {
 			v, err := time.ParseDuration(*cl.Interval)
 			if err != nil {
 				return fmt.Errorf("config: invalid cleanup.interval %q: %w", *cl.Interval, err)
 			}
-			c.Cleanup.Interval = v
+			legacyInterval = v
+			hasLegacyInterval = true
 		}
-		if cl.StatsDays != nil {
-			c.Cleanup.StatsDays = *cl.StatsDays
+		apply := func(name string, dst *CleanupItem, legacyDays *int, nested *cleanupItemShape) error {
+			if cl.Enable != nil {
+				dst.Enable = *cl.Enable
+			} else if legacyPresent {
+				dst.Enable = true
+			}
+			if hasLegacyInterval {
+				dst.Interval = legacyInterval
+			}
+			if legacyDays != nil {
+				dst.Days = *legacyDays
+			}
+			if nested == nil {
+				return nil
+			}
+			if nested.Enable != nil {
+				dst.Enable = *nested.Enable
+			}
+			if nested.Interval != nil {
+				v, err := time.ParseDuration(*nested.Interval)
+				if err != nil {
+					return fmt.Errorf("config: invalid cleanup.%s.interval %q: %w", name, *nested.Interval, err)
+				}
+				dst.Interval = v
+			}
+			if nested.Days != nil {
+				dst.Days = *nested.Days
+			}
+			return nil
 		}
-		if cl.LogsDays != nil {
-			c.Cleanup.LogsDays = *cl.LogsDays
+		if err := apply("stats", &c.Cleanup.Stats, cl.StatsDays, cl.Stats); err != nil {
+			return err
 		}
-		if cl.EgressDays != nil {
-			c.Cleanup.EgressDays = *cl.EgressDays
+		if err := apply("logs", &c.Cleanup.Logs, cl.LogsDays, cl.Logs); err != nil {
+			return err
+		}
+		if err := apply("egress", &c.Cleanup.Egress, cl.EgressDays, cl.Egress); err != nil {
+			return err
 		}
 	}
 
@@ -1383,19 +1480,19 @@ func (c *Config) Validate() error {
 	if c.Retry.Delay <= 0 {
 		return fmt.Errorf("config: retry.delay must be positive")
 	}
-	if c.Cleanup.Interval <= 0 {
-		return fmt.Errorf("config: cleanup.interval must be positive")
-	}
 	for _, d := range []struct {
 		name string
-		days int
+		item CleanupItem
 	}{
-		{"cleanup.stats_days", c.Cleanup.StatsDays},
-		{"cleanup.logs_days", c.Cleanup.LogsDays},
-		{"cleanup.egress_days", c.Cleanup.EgressDays},
+		{"stats", c.Cleanup.Stats},
+		{"logs", c.Cleanup.Logs},
+		{"egress", c.Cleanup.Egress},
 	} {
-		if d.days < 0 || d.days > MaxRetentionDays {
-			return fmt.Errorf("config: %s must be between 0 and %d", d.name, MaxRetentionDays)
+		if d.item.Interval <= 0 {
+			return fmt.Errorf("config: cleanup.%s.interval must be positive", d.name)
+		}
+		if d.item.Days < 0 || d.item.Days > MaxRetentionDays {
+			return fmt.Errorf("config: cleanup.%s.days must be between 0 and %d", d.name, MaxRetentionDays)
 		}
 	}
 	// The observation endpoint is the one part of the address machinery that

@@ -15,6 +15,7 @@
 , buildGoModule
 , src ? ../.
 , version ? "dev"
+, commit ? ""
 }:
 
 buildGoModule {
@@ -27,7 +28,10 @@ buildGoModule {
 
   # The version goes into the binary. Without it `version` answers "unknown",
   # and a bug report becomes a guessing game about what exactly is running.
-  ldflags = [ "-s" "-w" "-X" "main.buildVersion=${version}" ];
+  # The commit is separate: a fetched source tree has no .git, so without an
+  # injected revision the update panel cannot compare the build with GitHub.
+  ldflags = [ "-s" "-w" "-X" "main.buildVersion=${version}" ]
+    ++ lib.optionals (commit != "") [ "-X" "main.buildCommit=${commit}" ];
 
   # Bubble Tea and its transitive dependencies, vendored. The hash is mandatory:
   # without it the build would reach the network, which a Nix build must not do.

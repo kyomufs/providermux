@@ -1343,8 +1343,14 @@
   .data-path { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
   .data-meta { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
   .data-row .btn { flex: none; }
-  .cleanup-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-  .cleanup-grid .field { min-width: 0; }
+  .cleanup-items { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+  .cleanup-item { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .cleanup-item:last-child { border-bottom: 0; }
+  .cleanup-item-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 10px; }
+  .cleanup-item-head .hint { margin: 0; }
+  .cleanup-item-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding-left: 26px; }
+  .cleanup-item-grid .field { min-width: 0; }
+  .cleanup-item:has(input[type="checkbox"]:not(:checked)) .cleanup-item-grid { opacity: .55; }
   .cleanup-form-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
   .card-head .head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 
@@ -1511,7 +1517,7 @@
     .net-summary .stat:nth-child(-n+2) { border-top: 0; }
     .net-summary .stat.wide { grid-column: 1 / -1; }
     .stat-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .cleanup-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cleanup-item-grid { grid-template-columns: minmax(0, 1fr); padding-left: 0; }
   }
 
   @media (max-width: 860px) {
@@ -1632,7 +1638,7 @@
     .stat-detail-grid { gap: 10px; }
     .dialog-card { padding: 17px; }
     .dialog-actions .btn { flex: 1 1 auto; }
-    .cleanup-grid { grid-template-columns: minmax(0, 1fr); }
+    .cleanup-item-grid { grid-template-columns: minmax(0, 1fr); padding-left: 0; }
     .data-row { flex-wrap: wrap; }
     .data-row .btn { flex: 1 1 100%; }
     .log-toolbar { padding: 12px 16px; }
@@ -1839,11 +1845,12 @@
     stats: null,
     data: null,
     logs: null,
-    logsFile: 0,
+    logsFile: -1,
     logsLevel: "",
     logsQuery: "",
     logsLimit: 100,
     cleanupDraft: null,
+    update: null,
     options: null,
     models: null,
     keys: null,
@@ -1990,7 +1997,7 @@
     exit: () => api("/_control/exit"),
     data: () => api("/_control/data"),
     logs: () => api("/_control/logs?" + new URLSearchParams({
-      file: String(state.logsFile),
+      file: state.logsFile < 0 ? "all" : String(state.logsFile),
       level: state.logsLevel,
       q: state.logsQuery,
       limit: String(state.logsLimit),
@@ -2008,6 +2015,27 @@
       });
     },
   };
+
+  // The update check reaches GitHub, so it is deliberately outside the poll
+  // loaders: one cached answer per five minutes, plus an explicit force click.
+  let updateAt = 0;
+  const UPDATE_TTL = 5 * 60 * 1000;
+
+  async function loadUpdate(force) {
+    if (state.busy.has("update")) return;
+    if (!force && state.update && Date.now() - updateAt < UPDATE_TTL) return;
+    state.busy.add("update");
+    try {
+      state.update = await api("/_control/update" + (force ? "?refresh=1" : ""));
+      updateAt = Date.now();
+    } catch (err) {
+      state.update = { error: err.message || String(err) };
+      updateAt = Date.now();
+    } finally {
+      state.busy.delete("update");
+      render(true);
+    }
+  }
 
   const ROUTE_DATA = {
     overview: ["status", "stats"],
@@ -2031,6 +2059,7 @@
       for (const { key, value } of results) state[key] = value;
       state.failing = false;
       state.polledAt = Date.now();
+      if (state.route === "overview") loadUpdate(false);
     } catch (err) {
       state.failing = true;
       toast(err.message || String(err), "err");
@@ -2374,11 +2403,54 @@
       (rows || emptyBlock("i-server", "Провайдеров нет")) + "</section>";
   }
 
+  function dateTimeLabel(raw) {
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw ? String(raw) : "—";
+    return d.toLocaleString("ru-RU", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function versionCard() {
+    const u = state.update || {};
+    const checking = state.busy.has("update");
+    const err = u.error || "";
+    const available = !!u.available;
+    const pill = err
+      ? '<span class="pill pill--err">проверка не удалась</span>'
+      : !u.version
+        ? '<span class="pill">проверяем…</span>'
+        : available
+          ? '<span class="pill pill--warn">доступно обновление</span>'
+          : '<span class="pill pill--ok">актуально</span>';
+    const commit = String(u.commit || "");
+    const rows =
+      '<div class="kv-row"><span class="k">Установлено</span><span class="v mono">' +
+        esc(u.version || "—") + (commit ? " · " + esc(commit.slice(0, 7)) : "") + "</span></div>" +
+      (u.latest_short ? '<div class="kv-row"><span class="k">Последний коммит</span><span class="v mono">' +
+        esc(u.latest_short) + (u.latest_url ? ' <a class="link" href="' + esc(u.latest_url) + '" target="_blank" rel="noopener">на GitHub</a>' : "") + "</span></div>" : "") +
+      (u.latest_message ? '<div class="kv-row"><span class="k">Изменение</span><span class="v">' + esc(u.latest_message) + "</span></div>" : "") +
+      (u.latest_date ? '<div class="kv-row"><span class="k">Дата коммита</span><span class="v mono">' + esc(dateTimeLabel(u.latest_date)) + "</span></div>" : "") +
+      '<div class="kv-row"><span class="k">Состояние</span><span class="v">' + pill + "</span></div>";
+    return '<section class="card" id="version-card">' +
+      '<div class="card-head"><div><h2 class="card-title">Версия и обновления</h2>' +
+        '<div class="hint">Сверка с последним коммитом ветки на GitHub. Ответ кешируется на 10 минут.</div></div>' +
+        '<div class="head-actions"><button class="btn btn--outlined btn--sm" type="button" data-act="update-check"' +
+          (checking ? " disabled" : "") + ">" + mi("i-refresh") + (checking ? "Проверяем…" : "Проверить обновления") + "</button></div></div>" +
+      '<div class="kv">' + rows + "</div>" +
+      (available
+        ? '<div class="notice notice--info mt4">' + mi("i-info") + "<div><b>Есть более новый коммит</b><div>" +
+          (u.compare_url ? '<a class="link" href="' + esc(u.compare_url) + '" target="_blank" rel="noopener">Посмотреть изменения</a>.' : "") +
+          " После пересборки пакета панель покажет новую версию.</div></div></div>"
+        : "") +
+      (err ? '<div class="notice notice--warn mt4">' + mi("i-alert") + "<div>" + esc(err) + "</div></div>" : "") +
+      "</section>";
+  }
+
   function viewOverview() {
     const day = state.status && state.status.totals_today ? state.status.totals_today.day : "";
     return pageHead("Обзор", "Состояние шлюза и трафик за сегодня" + (day ? " · " + esc(day) : "")) +
       '<div class="cols">' +
         '<div class="c12">' + statusBand() + "</div>" +
+        '<div class="c12">' + versionCard() + "</div>" +
         '<div class="c7">' + chartCard() + "</div>" +
         '<div class="c5">' + modelsTodayCard() + "</div>" +
         '<div class="c12">' + providersSummaryCard() + "</div>" +
@@ -3364,7 +3436,26 @@
 
     const cleanup = d.cleanup || {};
     const draft = state.cleanupDraft || {};
-    const dv = (key, fallback) => (key in draft ? draft[key] : fallback);
+    const cv = (id, key, fallback) => {
+      const name = id + "_" + key;
+      return name in draft ? draft[name] : fallback;
+    };
+    const cleanupItem = (id, title, desc) => {
+      const item = cleanup[id] || { enable: true, interval: "1h0m0s", days: 0 };
+      return '<div class="cleanup-item" data-item="' + id + '">' +
+        '<div class="cleanup-item-head"><label class="check"><input type="checkbox" name="' + id + '_enable"' +
+          (cv(id, "enable", item.enable) ? " checked" : "") + "><span>" + esc(title) + "</span></label>" +
+          '<span class="hint">' + esc(desc) + "</span></div>" +
+        '<div class="cleanup-item-grid">' +
+          '<label class="field"><span class="label">Интервал проверки</span>' +
+            '<input class="input input--mono" name="' + id + '_interval" autocomplete="off" spellcheck="false" value="' +
+            esc(cv(id, "interval", item.interval || "1h0m0s")) + '" placeholder="1h">' +
+            '<span class="hint">Формат Go: 30m, 1h, 24h.</span></label>' +
+          '<label class="field"><span class="label">Хранить, дней</span>' +
+            '<input class="input input--mono" name="' + id + '_days" type="number" min="0" max="3650" step="1" value="' +
+            esc(cv(id, "days", item.days)) + '"><span class="hint">0 — хранить всю историю.</span></label>' +
+        "</div></div>";
+    };
 
     return head +
       '<div class="cols">' +
@@ -3375,28 +3466,16 @@
         '<div class="data-list">' + (rows || '<div class="hint">Нет данных.</div>') + "</div></section></div>" +
         '<div class="c12"><section class="card" id="cleanup-card"><div class="card-head"><div>' +
           '<h2 class="card-title">Расписание очистки</h2>' +
-          '<div class="hint">Раз в интервал шлюз удаляет данные старше указанного срока. 0 дней — хранить бессрочно.</div>' +
+          '<div class="hint">У каждого хранилища свой срок и свой интервал проверки. 0 дней — хранить бессрочно.</div>' +
         "</div></div>" +
         '<form id="cleanup-form">' +
-          '<label class="check"><input type="checkbox" name="enable" data-cleanup="enable"' + (dv("enable", true) ? " checked" : "") +
-            "><span>Удалять устаревшие данные автоматически</span></label>" +
-          '<div class="cleanup-grid mt4">' +
-            '<label class="field"><span class="label">Интервал проверки</span>' +
-              '<input class="input input--mono" name="interval" data-cleanup="interval" autocomplete="off" spellcheck="false" value="' +
-              esc(dv("interval", "1h0m0s")) + '" placeholder="1h">' +
-              '<span class="hint">Формат Go: 30m, 1h, 24h.</span></label>' +
-            '<label class="field"><span class="label">Статистика, дней</span>' +
-              '<input class="input input--mono" name="stats_days" data-cleanup="stats_days" type="number" min="0" max="3650" step="1" value="' +
-              esc(dv("stats_days", 30)) + '"><span class="hint">0 — хранить всю историю.</span></label>' +
-            '<label class="field"><span class="label">Журнал, дней</span>' +
-              '<input class="input input--mono" name="logs_days" data-cleanup="logs_days" type="number" min="0" max="3650" step="1" value="' +
-              esc(dv("logs_days", 0)) + '"><span class="hint">Удаляет старые ротации; текущий файл не трогает.</span></label>' +
-            '<label class="field"><span class="label">Вердикты выходов, дней</span>' +
-              '<input class="input input--mono" name="egress_days" data-cleanup="egress_days" type="number" min="0" max="3650" step="1" value="' +
-              esc(dv("egress_days", 0)) + '"><span class="hint">0 — хранить всю историю.</span></label>' +
+          '<div class="cleanup-items mt4">' +
+            cleanupItem("stats", "Статистика", "Суточные счётчики запросов по моделям, провайдерам и адресам.") +
+            cleanupItem("logs", "Журнал", "Старые ротации; текущий файл очистка не трогает.") +
+            cleanupItem("egress", "Вердикты выходов", "История проверок и вердиктов узлов.") +
           "</div>" +
           '<div class="cleanup-form-actions">' +
-            '<span class="hint">Статистика подрезается сразу после сохранения, остальное — по расписанию.</span>' +
+            '<span class="hint">Статистика подрезается сразу после сохранения, остальное — по своему расписанию.</span>' +
             '<button class="btn btn--filled btn--sm" type="submit"' + (busySave ? " disabled" : "") + ">" + mi("i-check") + "Сохранить расписание</button>" +
           "</div>" +
         "</form></section></div>" +
@@ -3438,11 +3517,12 @@
     }
 
     const files = l.files || [];
-    const selected = files.some((f) => f.index === state.logsFile) ? state.logsFile : 0;
+    const selected = state.logsFile < 0 ? -1 : files.some((f) => f.index === state.logsFile) ? state.logsFile : -1;
     const busy = state.busy.has("data-clear");
-    const fileOptions = files.map((f) =>
-      '<option value="' + f.index + '"' + (f.index === selected ? " selected" : "") + ">" +
-      esc(f.name) + " · " + esc(fmtBytes(f.size)) + (f.current ? " · текущий" : "") + "</option>").join("");
+    const fileOptions = '<option value="all"' + (selected === -1 ? " selected" : "") + ">Все файлы · за всё время</option>" +
+      files.map((f) =>
+        '<option value="' + f.index + '"' + (f.index === selected ? " selected" : "") + ">" +
+        esc(f.name) + " · " + esc(fmtBytes(f.size)) + (f.current ? " · текущий" : "") + "</option>").join("");
     const levels = [["", "Все"], ["INFO", "INFO"], ["WARN", "WARN"], ["ERROR", "ERROR"], ["RAW", "RAW"]];
     const seg = levels.map(([value, label]) =>
       '<button type="button" data-act="logs-level" data-value="' + value + '" aria-pressed="' + (state.logsLevel === value ? "true" : "false") + '">' +
@@ -3473,10 +3553,10 @@
           : "") +
         '<section class="card card--flush" id="log-card">' +
           '<div class="card-head"><div><h2 class="card-title">Журнал шлюза</h2>' +
-            '<div class="hint">Файл, уровень и поиск применяются при вводе; обновление панели сохраняет фильтр.</div></div>' +
+            '<div class="hint">Файл, уровень и поиск применяются сразу при вводе; «Все файлы» читает журнал за всё время.</div></div>' +
             '<div class="head-actions"><button class="btn btn--outlined btn--sm btn--danger" type="button" data-act="data-clear" data-item="logs"' +
               (busy || !files.length ? " disabled" : "") + ">" + mi("i-trash") + "Очистить журнал</button></div></div>" +
-          '<form class="log-toolbar" id="logs-form">' +
+          '<div class="log-toolbar" id="logs-form">' +
             '<label class="field"><span class="label">Файл</span>' +
               '<select class="select select--sm" id="logs-file">' + fileOptions + "</select></label>" +
             '<label class="field field--grow"><span class="label">Поиск</span>' +
@@ -3484,8 +3564,7 @@
               esc(state.logsQuery) + '"></label>' +
             '<label class="field field--narrow"><span class="label">Строк</span>' +
               '<select class="select select--sm" id="logs-limit">' + limitOptions + "</select></label>" +
-            '<button class="btn btn--outlined btn--sm" type="submit">' + mi("i-search") + "Найти</button>" +
-          "</form>" +
+          "</div>" +
           '<div class="log-filterbar"><span class="label">Уровень</span>' +
             '<div class="seg seg--sm" role="group" aria-label="Уровень записи">' + seg + "</div></div>" +
           (entries.length ? '<div class="log-list" tabindex="0" aria-label="Строки журнала">' + rows + "</div>" : empty) +
@@ -4013,6 +4092,10 @@
       }
       return;
     }
+    if (act === "update-check") {
+      await loadUpdate(true);
+      return;
+    }
     if (act === "data-clear") {
       const item = el.dataset.item || "";
       const meta = DATA_META[item];
@@ -4075,14 +4158,14 @@
   }
 
   document.addEventListener("change", async (event) => {
-    const cleanupField = event.target.closest("[data-cleanup]");
-    if (cleanupField) {
+    const cleanupField = event.target.closest("#cleanup-form [name]");
+    if (cleanupField && event.target.type === "checkbox") {
       state.cleanupDraft = Object.assign({}, state.cleanupDraft || {});
-      state.cleanupDraft[cleanupField.dataset.cleanup] = cleanupField.type === "checkbox" ? cleanupField.checked : cleanupField.value;
+      state.cleanupDraft[cleanupField.name] = cleanupField.checked;
       return;
     }
     if (event.target.id === "logs-file") {
-      state.logsFile = Number(event.target.value) || 0;
+      state.logsFile = event.target.value === "all" ? -1 : Number(event.target.value) || 0;
       await refreshCurrent(true);
       return;
     }
@@ -4132,9 +4215,9 @@
   });
 
   document.addEventListener("input", (event) => {
-    if (event.target.dataset && event.target.dataset.cleanup) {
+    if (event.target.closest("#cleanup-form [name]")) {
       state.cleanupDraft = Object.assign({}, state.cleanupDraft || {});
-      state.cleanupDraft[event.target.dataset.cleanup] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+      state.cleanupDraft[event.target.name] = event.target.value;
       return;
     }
     if (event.target.id === "logs-search") {
@@ -4313,42 +4396,33 @@
       return;
     }
 
-    if (form.matches("#logs-form")) {
-      event.preventDefault();
-      window.clearTimeout(logSearchTimer);
-      state.logsQuery = ($("#logs-search") && $("#logs-search").value) || "";
-      state.logsLimit = Number(($("#logs-limit") && $("#logs-limit").value) || state.logsLimit) || 100;
-      state.logsFile = Number(($("#logs-file") && $("#logs-file").value) || state.logsFile) || 0;
-      await refreshCurrent(true);
-      return;
-    }
-
     if (form.matches("#cleanup-form")) {
       event.preventDefault();
-      const enable = !!form.querySelector('[name="enable"]').checked;
-      const interval = (form.querySelector('[name="interval"]').value || "").trim();
-      const readDays = (name) => {
-        const input = form.querySelector('[name="' + name + '"]');
-        const value = Number(input.value);
-        if (!Number.isInteger(value) || value < 0 || value > 3650) {
-          input.focus();
+      const readItem = (id) => {
+        const enable = !!form.querySelector('[name="' + id + '_enable"]').checked;
+        const intervalInput = form.querySelector('[name="' + id + '_interval"]');
+        const daysInput = form.querySelector('[name="' + id + '_days"]');
+        const interval = (intervalInput.value || "").trim();
+        if (!interval) {
+          intervalInput.focus();
+          toast("Укажите интервал проверки, например 1h", "err");
+          return null;
+        }
+        const days = Number(daysInput.value);
+        if (!Number.isInteger(days) || days < 0 || days > 3650) {
+          daysInput.focus();
           toast("Дни хранения — целое число от 0 до 3650", "err");
           return null;
         }
-        return value;
+        return { enable, interval, days };
       };
-      if (!interval) {
-        form.querySelector('[name="interval"]').focus();
-        toast("Укажите интервал проверки, например 1h", "err");
-        return;
-      }
-      const statsDays = readDays("stats_days");
-      if (statsDays === null) return;
-      const logsDays = readDays("logs_days");
-      if (logsDays === null) return;
-      const egressDays = readDays("egress_days");
-      if (egressDays === null) return;
-      const payload = { enable, interval, stats_days: statsDays, logs_days: logsDays, egress_days: egressDays };
+      const stats = readItem("stats");
+      if (!stats) return;
+      const logs = readItem("logs");
+      if (!logs) return;
+      const egress = readItem("egress");
+      if (!egress) return;
+      const payload = { stats, logs, egress };
       state.busy.add("cleanup");
       render(true);
       try {

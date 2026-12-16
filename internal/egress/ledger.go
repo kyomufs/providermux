@@ -177,14 +177,24 @@ func (l *Ledger) Reset(names []string) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	next := make(map[string]NodeRecord, len(l.nodes))
+	for name, rec := range l.nodes {
+		next[name] = rec
+	}
 	if len(names) == 0 {
-		l.nodes = map[string]NodeRecord{}
+		next = map[string]NodeRecord{}
 	} else {
 		for _, name := range names {
-			delete(l.nodes, name)
+			delete(next, name)
 		}
 	}
-	return l.persistLocked()
+	old := l.nodes
+	l.nodes = next
+	if err := l.persistLocked(); err != nil {
+		l.nodes = old
+		return err
+	}
+	return nil
 }
 
 // Prune drops records older than maxAge and reports how many were removed.
@@ -199,16 +209,21 @@ func (l *Ledger) Prune(now time.Time, maxAge time.Duration) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	removed := 0
+	next := make(map[string]NodeRecord, len(l.nodes))
 	for name, rec := range l.nodes {
 		if !rec.Updated.IsZero() && rec.Updated.Before(cutoff) {
-			delete(l.nodes, name)
 			removed++
+			continue
 		}
+		next[name] = rec
 	}
 	if removed == 0 {
 		return 0, nil
 	}
+	old := l.nodes
+	l.nodes = next
 	if err := l.persistLocked(); err != nil {
+		l.nodes = old
 		return 0, err
 	}
 	return removed, nil

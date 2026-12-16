@@ -678,3 +678,52 @@ func TestProviderIsCountedPerDay(t *testing.T) {
 		t.Fatalf("antigravity = %+v, want ok=1", got)
 	}
 }
+
+// TestOpenWithRetentionPersistsStartupTrim — lowering stats_days in config and
+// restarting must rewrite state.json at once, not leave expired days on disk
+// until some request happens to save the store again.
+func TestOpenWithRetentionPersistsStartupTrim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := OpenWithRetention(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.days["2000-01-01"] = &DayCounters{OK: 7}
+	s.days[dayKeyForTest()] = &DayCounters{OK: 1}
+	s.mu.Unlock()
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(string(raw), "2000-01-01") {
+		t.Fatalf("fixture did not persist the old day: %s", raw)
+	}
+
+	reopened, err := OpenWithRetention(path, 1)
+	if err != nil {
+		t.Fatalf("OpenWithRetention: %v", err)
+	}
+	if len(reopened.Snapshot().Days) != 1 {
+		t.Fatalf("days in memory = %+v, want only today", reopened.Snapshot().Days)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsString(string(raw), "2000-01-01") {
+		t.Fatalf("expired day remained on disk after startup trim: %s", raw)
+	}
+}
+
+func containsString(haystack, needle string) bool {
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if haystack[i:i+len(needle)] == needle {
+			return true
+		}
+	}
+	return false
+}

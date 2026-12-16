@@ -214,7 +214,18 @@ func OpenWithRetention(path string, days int) (*Store, error) {
 		s.days = shape.Days
 	}
 	s.mu.Lock()
+	before := len(s.days)
 	s.pruneLocked(time.Now())
+	removed := before - len(s.days)
+	if removed > 0 {
+		// Persist immediately: Prune() compares only the in-memory length, so
+		// without this rewrite the expired days would stay on disk untouched
+		// until some request happened to record a counter.
+		if err := s.saveLocked(); err != nil {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("state: persisting the retention trim: %w", err)
+		}
+	}
 	s.mu.Unlock()
 	return s, nil
 }

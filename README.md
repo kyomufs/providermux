@@ -385,36 +385,45 @@ measured.
 ### Data and logs
 
 The **Data** tab shows what the daemon keeps on disk (`state.json`, the current
-log and its rotations, egress verdicts) and clears one item at a time. The
-cleanup schedule is stored in the configuration under `cleanup`:
+log and its rotations, egress verdicts) and clears one item at a time. Each
+store has its own cleanup switch, check interval and retention window:
 
 ```json
 {
   "cleanup": {
-    "enable": true,
-    "interval": "1h",
-    "stats_days": 30,
-    "logs_days": 0,
-    "egress_days": 0
+    "stats":  { "enable": true,  "interval": "1h", "days": 30 },
+    "logs":   { "enable": false, "interval": "1h", "days": 0 },
+    "egress": { "enable": false, "interval": "1h", "days": 0 }
   }
 }
 ```
 
-`0` days keeps an item forever. Saving `stats_days` trims the statistics
-immediately; rotated logs and egress verdicts are trimmed by the janitor on the
-configured interval. `logs_days` never touches the current log file.
+`0` days keeps a store forever. The flat legacy form (`enable`, `interval`,
+`stats_days`, `logs_days`, `egress_days`) is still accepted when reading an
+older file; nested values take precedence. Saving the schedule trims the
+statistics immediately; rotated logs and egress verdicts are trimmed by the
+janitor on each store's own interval. Log cleanup never touches the current
+log file.
 
-The **Logs** tab reads the current file and up to three rotated generations: it
-filters by level, searches messages, chooses how many recent matches to return,
-and clears the log. Reading the end of a large file is bounded; the panel says
-when more lines matched than fit in the window.
+The **Logs** tab reads the current file and up to three rotated generations. It
+has a **Все файлы · за всё время** choice that searches every generation
+together, filters by level, applies the search as you type, chooses how many
+recent matches to return, and clears the log. Reading the end of a large file is
+bounded; the panel says when more matching lines exist outside the window.
 
 | Route | Method | What it does |
 |---|---|---|
 | `/_control/data` | GET | storage items with sizes and record counts, plus the cleanup schedule |
 | `/_control/data/clear` | POST | `{"item": "stats" \| "logs" \| "egress"}` clears one item |
-| `/_control/data/cleanup` | PUT | partial or full cleanup schedule; returns the stored schedule |
-| `/_control/logs` | GET | `?file=0&level=INFO&q=text&limit=100` reads the selected log file |
+| `/_control/data/cleanup` | PUT | partial per-store, nested full, or flat legacy cleanup schedule; returns the stored schedule |
+| `/_control/logs` | GET | `?file=0\|all&level=INFO&q=text&limit=100` reads one log file or all generations |
+| `/_control/update` | GET | running version/commit and the latest GitHub branch commit; `?refresh=1` bypasses the 10-minute cache |
+
+The **Overview** tab carries a version card: it shows the running version and
+commit, the latest commit on `main` (message, date, links), and whether an
+update is available. Nix builds inject both `main.buildVersion` and
+`main.buildCommit`, because a fetched source tree has no `.git` metadata; a
+local `go build` falls back to the embedded VCS revision.
 
 ### Providers
 

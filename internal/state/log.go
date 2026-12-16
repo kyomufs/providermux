@@ -1,10 +1,12 @@
 package state
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -179,8 +181,7 @@ func LogFileSize(path string) (bytes int64, files int, err error) {
 		if e.IsDir() {
 			continue
 		}
-		name := e.Name()
-		if name != base && !strings.HasPrefix(name, base+".") {
+		if logGeneration(base, e.Name()) < 0 {
 			continue
 		}
 		info, err := e.Info()
@@ -191,6 +192,25 @@ func LogFileSize(path string) (bytes int64, files int, err error) {
 		files++
 	}
 	return bytes, files, nil
+}
+
+// logGeneration identifies the current file (0) and the managed rotated copies
+// (1..keepGenerations). A stray app.log.4 or app.log.old is not part of the
+// log: ClearLog never removes it, so counting it in LogFileSize would leave
+// the Data tab showing bytes that clearing cannot reclaim.
+func logGeneration(base, name string) int {
+	if name == base {
+		return 0
+	}
+	if !strings.HasPrefix(name, base+".") {
+		return -1
+	}
+	suffix := name[len(base)+1:]
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n < 1 || n > keepGenerations || strconv.Itoa(n) != suffix {
+		return -1
+	}
+	return n
 }
 
 // Tail returns the last n lines of the log.
@@ -378,10 +398,18 @@ func ReadLog(path, level, search string, limit int) (LogPage, error) {
 	lines := strings.Split(text, "\n")
 	// A window that starts mid-file begins with half a line. Dropping it is the
 	// only honest choice: it cannot be parsed, and it is not the line's fault.
-	if start > 0 && len(lines) > 0 {
-		lines = lines[1:]
+	// When the window happens to begin right after a newline, the first line is
+	// whole and must be kept.
+	skippedPartial := false
+	if start > 0 {
+		var prev [1]byte
+		if _, err := f.ReadAt(prev[:], start-1); err == nil && prev[0] != '\n' {
+			skippedPartial = true
+			if len(lines) > 0 {
+				lines = lines[1:]
+			}
+		}
 	}
-
 	matched := make([]LogEntry, 0, minInt(limit, len(lines)))
 	for _, line := range lines {
 		entry := ParseLogLine(line)
@@ -393,13 +421,76 @@ func ReadLog(path, level, search string, limit int) (LogPage, error) {
 		}
 		matched = append(matched, entry)
 	}
-	page := LogPage{Scanned: scanned, Truncated: start > 0}
+	page := LogPage{Scanned: scanned, Truncated: skippedPartial}
 	if len(matched) > limit {
 		matched = matched[len(matched)-limit:]
 		page.Truncated = true
 	}
+	if !page.Truncated && start > 0 {
+		found, err := hasMatchingLineBefore(f, start, level, search)
+		if err != nil {
+			return LogPage{}, err
+		}
+		page.Truncated = found
+	}
 	page.Entries = matched
 	return page, nil
+}
+
+// hasMatchingLineBefore reports whether the bytes outside the tail window hold
+// at least one complete line the current filter would show. Truncated must
+// mean that older matching lines actually exist, not merely that the file is
+// larger than the scan window.
+func hasMatchingLineBefore(f *os.File, end int64, level, search string) (bool, error) {
+	if end <= 0 {
+		return false, nil
+	}
+	needle := strings.ToLower(search)
+	matches := func(line string) bool {
+		entry := ParseLogLine(line)
+		if level != "" && !strings.EqualFold(entry.Level, level) {
+			return false
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(line), needle) {
+			return false
+		}
+		return true
+	}
+	const chunk = 64 << 10
+	part := make([]byte, chunk)
+	buf := make([]byte, 0, chunk)
+	var pos int64
+	for pos < end {
+		want := int64(chunk)
+		if end-pos < want {
+			want = end - pos
+		}
+		n, err := f.ReadAt(part[:want], pos)
+		if n > 0 {
+			pos += int64(n)
+			buf = append(buf, part[:n]...)
+			for {
+				idx := bytes.IndexByte(buf, '\n')
+				if idx < 0 {
+					break
+				}
+				line := string(buf[:idx])
+				buf = buf[idx+1:]
+				if matches(line) {
+					return true, nil
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return false, err
+		}
+	}
+	// A trailing fragment is a line cut by the window boundary; the caller
+	// already marks that case through skippedPartial.
+	return false, nil
 }
 
 // ParseLogLine splits "2006-01-02 15:04:05.000 LEVEL message" into its parts.
