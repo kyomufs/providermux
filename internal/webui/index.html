@@ -1702,6 +1702,7 @@
     </label>
     <div class="dialog-actions">
       <button class="btn btn--text btn--sm" type="button" data-act="token-clear">Забыть токен</button>
+      <button class="btn btn--outlined btn--sm" type="button" data-act="token-close">Закрыть</button>
       <button class="btn btn--filled btn--sm" type="submit" value="save" data-act="token-save">Сохранить</button>
     </div>
   </form>
@@ -3465,6 +3466,10 @@
       $("#token-dialog").close();
       toast("Токен удалён");
       await refreshCurrent(true);
+      return;
+    }
+    if (act === "token-close") {
+      $("#token-dialog").close();
       return;
     }
     if (act === "set-global") {
