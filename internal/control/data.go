@@ -47,6 +47,7 @@ type CleanupView struct {
 type DataOverview struct {
 	Items   []DataItem  `json:"items"`
 	Cleanup CleanupView `json:"cleanup"`
+	Logging bool        `json:"logging"`
 }
 
 func cleanupView(p config.CleanupPolicy) CleanupView {
@@ -65,6 +66,13 @@ func (h *Handler) cleanupPolicy() config.CleanupPolicy {
 		return config.Default().Cleanup
 	}
 	return h.Config.Snapshot().Cleanup
+}
+
+func (h *Handler) loggingEnabled() bool {
+	if h.Config == nil {
+		return true
+	}
+	return h.Config.Snapshot().Logging
 }
 
 func (h *Handler) statsPath() string {
@@ -88,6 +96,7 @@ func (h *Handler) dataOverview() DataOverview {
 	out := DataOverview{
 		Items:   []DataItem{},
 		Cleanup: cleanupView(h.cleanupPolicy()),
+		Logging: h.loggingEnabled(),
 	}
 
 	stats := DataItem{ID: "stats", Path: h.statsPath(), Clearable: h.State != nil}
@@ -365,6 +374,53 @@ func (h *Handler) handleDataCleanup(w http.ResponseWriter, r *http.Request) {
 		next.Stats.Enable, next.Stats.Interval, next.Stats.Days,
 		next.Logs.Enable, next.Logs.Interval, next.Logs.Days,
 		next.Egress.Enable, next.Egress.Interval, next.Egress.Days)
+	writeJSON(w, http.StatusOK, h.dataOverview())
+}
+
+// handleLogging turns writes to the daemon journal on or off.
+//
+// The setting is persisted in config.json because it describes what the
+// operator wants the daemon to record, not a transient UI preference. Existing
+// lines stay readable and clearable while writes are off.
+func (h *Handler) handleLogging(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		methodNotAllowed(w, "logging")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body: " + err.Error()})
+		return
+	}
+	if req.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "logging.enabled is required"})
+		return
+	}
+	enabled := *req.Enabled
+	if h.Config == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "configuration is not loaded"})
+		return
+	}
+	if path := h.Config.Paths.ConfigFile; path != "" {
+		if err := persistSection(path, "logging", enabled); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error": "the logging setting was not saved: " + err.Error(),
+			})
+			return
+		}
+	}
+	h.Config.SetLogging(enabled)
+	if h.Log != nil {
+		if enabled {
+			h.Log.SetEnabled(true)
+			h.info("data: logging enabled")
+		} else {
+			h.info("data: logging disabled")
+			h.Log.SetEnabled(false)
+		}
+	}
 	writeJSON(w, http.StatusOK, h.dataOverview())
 }
 

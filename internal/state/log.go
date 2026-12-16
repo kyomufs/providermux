@@ -34,9 +34,10 @@ const (
 
 // Logger is the daemon's log.
 type Logger struct {
-	mu   sync.Mutex
-	path string
-	file *os.File
+	mu      sync.Mutex
+	path    string
+	file    *os.File
+	enabled bool
 }
 
 // OpenLogger opens the log at the given path.
@@ -54,7 +55,7 @@ func OpenLogger(path string) (*Logger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state: opening the log: %w", err)
 	}
-	return &Logger{path: path, file: f}, nil
+	return &Logger{path: path, file: f, enabled: true}, nil
 }
 
 // rotate shifts the log if it has grown to the threshold.
@@ -110,7 +111,7 @@ func (l *Logger) Printf(level, format string, args ...any) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.file != nil {
+	if l.enabled && l.file != nil {
 		_, _ = l.file.WriteString(line)
 	}
 }
@@ -145,6 +146,30 @@ func (l *Logger) Path() string {
 		return ""
 	}
 	return l.path
+}
+
+// SetEnabled controls whether new lines are written.
+//
+// Disabling suppresses writes only: the open descriptor and the contents stay
+// in place, so turning logging back on or reading and clearing the file works
+// without reopening it.
+func (l *Logger) SetEnabled(enabled bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.enabled = enabled
+}
+
+// Enabled reports whether new lines are being written.
+func (l *Logger) Enabled() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.enabled
 }
 
 // Truncate truncates the log IN PLACE.

@@ -305,3 +305,33 @@ func TestNilLoggerIsSafe(t *testing.T) {
 		t.Fatalf("Path on nil = %q, want empty", l.Path())
 	}
 }
+
+func TestLoggerEnabledToggleSuppressesNewLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	l, err := OpenLogger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	l.Info("before")
+	l.SetEnabled(false)
+	if l.Enabled() {
+		t.Fatal("Enabled = true after SetEnabled(false)")
+	}
+	l.Info("while disabled")
+	l.SetEnabled(true)
+	l.Info("after")
+
+	lines, err := Tail(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Join(lines, "\n")
+	if len(lines) != 2 || !strings.Contains(raw, "before") || !strings.Contains(raw, "after") {
+		t.Fatalf("lines = %q, want before and after only", raw)
+	}
+	if strings.Contains(raw, "while disabled") {
+		t.Fatalf("a line was written while logging was disabled: %q", raw)
+	}
+}

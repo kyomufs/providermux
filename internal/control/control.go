@@ -122,6 +122,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleDataClear(w, r)
 	case "data/cleanup":
 		h.handleDataCleanup(w, r)
+	case "logging":
+		h.handleLogging(w, r)
 	case "update":
 		h.handleUpdate(w, r)
 	case "logs":

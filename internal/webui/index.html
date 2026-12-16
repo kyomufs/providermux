@@ -1343,6 +1343,10 @@
   .data-path { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
   .data-meta { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
   .data-row .btn { flex: none; }
+  .logging-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .logging-main { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; }
+  .logging-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .logging-row .switch { flex: none; }
   .cleanup-items { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
   .cleanup-item { padding: 14px 0; border-bottom: 1px solid var(--line); }
   .cleanup-item:last-child { border-bottom: 0; }
@@ -3425,6 +3429,8 @@
 
     const busyClear = state.busy.has("data-clear");
     const busySave = state.busy.has("cleanup");
+    const busyLogging = state.busy.has("logging");
+    const loggingOn = d.logging !== false;
     const rows = (d.items || []).map((item) => {
       const meta = DATA_META[item.id] || { title: item.id, glyph: "i-info", desc: "" };
       const has = dataHasContent(item);
@@ -3471,6 +3477,12 @@
           '<h2 class="card-title">Хранилище</h2>' +
           '<div class="hint">Очистка удаляет данные безвозвратно и не трогает настройки, ключи и подписки.</div>' +
         "</div></div>" +
+        '<div class="logging-row">' +
+          '<div class="logging-main"><span class="logging-title">Логирование</span>' +
+            '<span class="hint">Писать новые события журнала. Выключение не удаляет уже записанные строки.</span></div>' +
+          '<button class="switch" type="button" role="switch" aria-checked="' + (loggingOn ? "true" : "false") + '"' +
+            ' aria-label="Логирование" data-act="logging-toggle"' + (busyLogging ? " disabled" : "") + "></button>" +
+        "</div>" +
         '<div class="data-list">' + (rows || '<div class="hint">Нет данных.</div>') + "</div></section></div>" +
         '<div class="c12"><section class="card" id="cleanup-card"><div class="card-head"><div>' +
           '<h2 class="card-title">Расписание очистки</h2>' +
@@ -4105,6 +4117,22 @@
         toast(err.message, "err");
       } finally {
         state.busy.delete("data-clear");
+        render(true);
+      }
+      return;
+    }
+    if (act === "logging-toggle") {
+      const next = el.getAttribute("aria-checked") !== "true";
+      state.busy.add("logging");
+      el.setAttribute("aria-checked", String(next));
+      el.disabled = true;
+      try {
+        state.data = await api("/_control/logging", { method: "PUT", body: { enabled: next } });
+        toast(next ? "Логирование включено" : "Логирование выключено");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("logging");
         render(true);
       }
       return;

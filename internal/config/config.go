@@ -405,6 +405,12 @@ type Config struct {
 	Refresh RefreshPolicy
 	// Cleanup — how long accumulated data is kept.
 	Cleanup CleanupPolicy
+	// Logging — whether the daemon writes new lines to its journal.
+	//
+	// Reading and clearing stay available while writes are off: an operator
+	// turning the journal off should still be able to inspect what happened
+	// before the switch.
+	Logging Value[bool]
 
 	// --- misc --------------------------------------------------------------
 
@@ -453,6 +459,7 @@ type Snapshot struct {
 	IdleTimeout          time.Duration
 	ReasoningIdleTimeout time.Duration
 	Cleanup              CleanupPolicy
+	Logging              bool
 	Providers            map[string]ProviderConfig
 }
 
@@ -479,6 +486,7 @@ func (c *Config) Snapshot() Snapshot {
 		IdleTimeout:          c.IdleTimeout.Val,
 		ReasoningIdleTimeout: c.ReasoningIdleTimeout.Val,
 		Cleanup:              c.Cleanup,
+		Logging:              c.Logging.Val,
 		Providers:            providers,
 	}
 }
@@ -488,6 +496,13 @@ func (c *Config) SetCleanup(p CleanupPolicy) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.Cleanup = p
+}
+
+// SetLogging changes whether new journal lines are written.
+func (c *Config) SetLogging(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Logging.Val = enabled
 }
 
 // Access returns what the token check needs, without copying the whole
@@ -811,6 +826,7 @@ func Default() *Config {
 	c.FirstEventTimeout.Set(DefaultFirstEventTimeout, SourceDefault)
 	c.IdleTimeout.Set(DefaultIdleTimeout, SourceDefault)
 	c.ReasoningIdleTimeout.Set(DefaultReasoningIdleTimeout, SourceDefault)
+	c.Logging.Set(true, SourceDefault)
 	c.Retry = RetryPolicy{Attempts: DefaultRetryAttempts, Delay: DefaultRetryDelay}
 	c.Rotation = RotationPolicy{
 		Mode:        DefaultRotationMode,
@@ -920,6 +936,7 @@ type fileShape struct {
 	Rotation             *rotationShape            `json:"rotation"`
 	Refresh              *refreshShape             `json:"egress_refresh"`
 	Cleanup              *cleanupShape             `json:"cleanup"`
+	Logging              *bool                     `json:"logging"`
 	Providers            map[string]ProviderConfig `json:"providers"`
 }
 
@@ -1175,6 +1192,9 @@ func (c *Config) applyFile(path string) error {
 		if err := apply("egress", &c.Cleanup.Egress, cl.EgressDays, cl.Egress); err != nil {
 			return err
 		}
+	}
+	if shape.Logging != nil {
+		c.Logging.Set(*shape.Logging, SourceFile)
 	}
 
 	for _, d := range []struct {

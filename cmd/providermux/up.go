@@ -94,6 +94,9 @@ func build(cfg *config.Config) (*daemon, error) {
 		fmt.Fprintf(os.Stderr, "warning: log unavailable: %v\n", logErr)
 	}
 	d.log = logger
+	if d.log != nil {
+		d.log.SetEnabled(cfg.Logging.Val)
+	}
 
 	// The state.
 	st, err := state.OpenWithRetention(cfg.Paths.StateFile, cfg.Cleanup.Stats.RetentionDays())

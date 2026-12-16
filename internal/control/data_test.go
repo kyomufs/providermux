@@ -158,3 +158,85 @@ func TestCleanupScheduleIsStoredAndTrimmed(t *testing.T) {
 		t.Fatalf("all-lines response did not echo the zero limit: %s", rec.Body.String())
 	}
 }
+
+func TestLoggingTogglePersistsAndStopsWrites(t *testing.T) {
+	h, mux := newTestControl(t)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.Config.Paths.ConfigFile = cfgPath
+	logPath := filepath.Join(t.TempDir(), "app.log")
+	logger, err := state.OpenLogger(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close()
+	h.Log = logger
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, Prefix+"logging", strings.NewReader(`{"enabled":false}`))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable logging = %d: %s", rec.Code, rec.Body.String())
+	}
+	var overview DataOverview
+	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.Logging {
+		t.Fatalf("overview logging = true after disabling: %+v", overview)
+	}
+	if h.Config.Snapshot().Logging || logger.Enabled() {
+		t.Fatalf("live state logging=%v logger=%v, want both false", h.Config.Snapshot().Logging, logger.Enabled())
+	}
+	logger.Info("must not be written")
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "must not be written") {
+		t.Fatalf("disabled logger wrote a line: %q", raw)
+	}
+	cfgRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgRaw), `"logging": false`) {
+		t.Fatalf("persisted config = %s, want logging false", cfgRaw)
+	}
+
+	rec = get(t, mux, Prefix+"data", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"logging": false`) {
+		t.Fatalf("data overview after disable = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, Prefix+"logging", strings.NewReader(`{"enabled":true}`))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable logging = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !h.Config.Snapshot().Logging || !logger.Enabled() {
+		t.Fatal("enabling logging did not restore live writes")
+	}
+	logger.Info("written again")
+	raw, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "written again") {
+		t.Fatalf("enabled logger did not write: %q", raw)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, Prefix+"logging", strings.NewReader(`{}`))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing enabled = %d, want 400", rec.Code)
+	}
+	rec = get(t, mux, Prefix+"logging", nil)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET logging = %d, want 405", rec.Code)
+	}
+}

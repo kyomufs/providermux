@@ -411,11 +411,18 @@ The line-count choice includes **Все**: it reads the whole selected file inst
 of a tail window. The Logs tab has no clear button; clearing lives on the Data
 tab, where the logs item removes every generation including the current file.
 
+Logging can be switched off without clearing existing data. The **Data** tab's
+logging switch (or `PUT /_control/logging`) toggles writes and persists
+`"logging": true|false` in `config.json`; the default is on. While it is off,
+no new lines go to the journal, and the existing files remain readable and
+clearable.
+
 | Route | Method | What it does |
 |---|---|---|
 | `/_control/data` | GET | storage items with sizes and record counts, plus the cleanup schedule |
 | `/_control/data/clear` | POST | `{"item": "stats" \| "logs" \| "egress"}` clears one item |
 | `/_control/data/cleanup` | PUT | partial per-store, nested full, or flat legacy cleanup schedule; returns the stored schedule |
+| `/_control/logging` | PUT | `{"enabled": true \| false}` toggles journal writes, persists the setting, and returns the data overview |
 | `/_control/logs` | GET | `?file=0&level=INFO&q=text&limit=100` reads one log file; `limit=0` returns every matching line |
 | `/_control/update` | GET | running version/commit and the latest GitHub branch commit; `?refresh=1` bypasses the 10-minute cache |
 

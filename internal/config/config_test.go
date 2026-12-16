@@ -995,3 +995,34 @@ func TestNestedCleanupOverridesLegacy(t *testing.T) {
 		t.Fatalf("legacy stats schedule = %+v, want enabled for 7 days", c.Cleanup.Stats)
 	}
 }
+
+func TestLoggingDefaultsAndFile(t *testing.T) {
+	dir := t.TempDir()
+	absent := Paths{ConfigFile: filepath.Join(dir, "missing.json"), StateFile: filepath.Join(dir, "state.json")}
+	c, err := LoadFrom(absent)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !c.Logging.Val || c.Logging.From != SourceDefault {
+		t.Fatalf("logging default = %v from %q, want true from default", c.Logging.Val, c.Logging.From)
+	}
+
+	c, err = LoadFrom(writeConfig(t, `{"logging":false}`))
+	if err != nil {
+		t.Fatalf("LoadFrom false: %v", err)
+	}
+	if c.Logging.Val || c.Logging.From != SourceFile {
+		t.Fatalf("logging = %v from %q, want false from file", c.Logging.Val, c.Logging.From)
+	}
+	if c.Snapshot().Logging {
+		t.Fatal("snapshot logging = true, want false")
+	}
+
+	c, err = LoadFrom(writeConfig(t, `{"logging":true}`))
+	if err != nil {
+		t.Fatalf("LoadFrom true: %v", err)
+	}
+	if !c.Logging.Val || c.Logging.From != SourceFile {
+		t.Fatalf("logging = %v from %q, want true from file", c.Logging.Val, c.Logging.From)
+	}
+}
