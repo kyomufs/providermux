@@ -406,17 +406,17 @@ janitor on each store's own interval. Log cleanup never touches the current
 log file.
 
 The **Logs** tab reads the current file and up to three rotated generations. It
-has a **Все файлы · за всё время** choice that searches every generation
-together, filters by level, applies the search as you type, chooses how many
-recent matches to return, and clears the log. Reading the end of a large file is
-bounded; the panel says when more matching lines exist outside the window.
+lets you choose one file, filter by level, and apply the search as you type.
+The line-count choice includes **Все**: it reads the whole selected file instead
+of a tail window. The Logs tab has no clear button; clearing lives on the Data
+tab, where the logs item removes every generation including the current file.
 
 | Route | Method | What it does |
 |---|---|---|
 | `/_control/data` | GET | storage items with sizes and record counts, plus the cleanup schedule |
 | `/_control/data/clear` | POST | `{"item": "stats" \| "logs" \| "egress"}` clears one item |
 | `/_control/data/cleanup` | PUT | partial per-store, nested full, or flat legacy cleanup schedule; returns the stored schedule |
-| `/_control/logs` | GET | `?file=0\|all&level=INFO&q=text&limit=100` reads one log file or all generations |
+| `/_control/logs` | GET | `?file=0&level=INFO&q=text&limit=100` reads one log file; `limit=0` returns every matching line |
 | `/_control/update` | GET | running version/commit and the latest GitHub branch commit; `?refresh=1` bypasses the 10-minute cache |
 
 The **Overview** tab carries a version card: it shows the running version and

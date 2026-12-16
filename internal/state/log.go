@@ -355,10 +355,14 @@ type LogPage struct {
 // read like a log.
 func ReadLog(path, level, search string, limit int) (LogPage, error) {
 	const maxLogScan = 4 << 20 // 4 MiB
-	if limit <= 0 {
+	// Zero means "all matching lines". A negative limit is a programming error
+	// at a call site, so it falls back to the historical default rather than
+	// silently turning into an unbounded read.
+	all := limit == 0
+	if limit < 0 {
 		limit = 200
 	}
-	if limit > 1000 {
+	if !all && limit > 1000 {
 		limit = 1000
 	}
 	level = strings.ToUpper(strings.TrimSpace(level))
@@ -379,6 +383,9 @@ func ReadLog(path, level, search string, limit int) (LogPage, error) {
 	}
 	size := info.Size()
 	start := size - maxLogScan
+	if all {
+		start = 0
+	}
 	if start < 0 {
 		start = 0
 	}
@@ -410,7 +417,11 @@ func ReadLog(path, level, search string, limit int) (LogPage, error) {
 			}
 		}
 	}
-	matched := make([]LogEntry, 0, minInt(limit, len(lines)))
+	capacity := limit
+	if all {
+		capacity = len(lines)
+	}
+	matched := make([]LogEntry, 0, capacity)
 	for _, line := range lines {
 		entry := ParseLogLine(line)
 		if level != "" && !strings.EqualFold(entry.Level, level) {
@@ -422,11 +433,11 @@ func ReadLog(path, level, search string, limit int) (LogPage, error) {
 		matched = append(matched, entry)
 	}
 	page := LogPage{Scanned: scanned, Truncated: skippedPartial}
-	if len(matched) > limit {
+	if !all && len(matched) > limit {
 		matched = matched[len(matched)-limit:]
 		page.Truncated = true
 	}
-	if !page.Truncated && start > 0 {
+	if !all && !page.Truncated && start > 0 {
 		found, err := hasMatchingLineBefore(f, start, level, search)
 		if err != nil {
 			return LogPage{}, err

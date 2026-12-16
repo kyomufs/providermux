@@ -149,4 +149,12 @@ func TestCleanupScheduleIsStoredAndTrimmed(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"entries"`) || !strings.Contains(rec.Body.String(), `"hello`) {
 		t.Fatalf("logs body = %s", rec.Body.String())
 	}
+
+	rec = get(t, mux, Prefix+"logs?limit=0", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("all-lines logs = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"limit": 0`) {
+		t.Fatalf("all-lines response did not echo the zero limit: %s", rec.Body.String())
+	}
 }

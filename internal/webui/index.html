@@ -1845,7 +1845,7 @@
     stats: null,
     data: null,
     logs: null,
-    logsFile: -1,
+    logsFile: 0,
     logsLevel: "",
     logsQuery: "",
     logsLimit: 100,
@@ -1997,7 +1997,7 @@
     exit: () => api("/_control/exit"),
     data: () => api("/_control/data"),
     logs: () => api("/_control/logs?" + new URLSearchParams({
-      file: state.logsFile < 0 ? "all" : String(state.logsFile),
+      file: String(state.logsFile),
       level: state.logsLevel,
       q: state.logsQuery,
       limit: String(state.logsLimit),
@@ -2017,20 +2017,28 @@
   };
 
   // The update check reaches GitHub, so it is deliberately outside the poll
-  // loaders: one cached answer per five minutes, plus an explicit force click.
+  // loaders: one cached answer per ten minutes, plus an explicit force click.
   let updateAt = 0;
-  const UPDATE_TTL = 5 * 60 * 1000;
+  const UPDATE_TTL = 10 * 60 * 1000;
 
   async function loadUpdate(force) {
-    if (state.busy.has("update")) return;
-    if (!force && state.update && Date.now() - updateAt < UPDATE_TTL) return;
+    if (state.busy.has("update")) return false;
+    if (!force && state.update && Date.now() - updateAt < UPDATE_TTL) return true;
     state.busy.add("update");
+    // Paint the button state before the request starts: GitHub can take the
+    // full client timeout, and a button that changes nothing for eight seconds
+    // reads as broken.
+    render(true);
     try {
       state.update = await api("/_control/update" + (force ? "?refresh=1" : ""));
       updateAt = Date.now();
+      return true;
     } catch (err) {
-      state.update = { error: err.message || String(err) };
+      // Keep the last successful answer visible; the error belongs beside it,
+      // not in place of the installed version.
+      state.update = Object.assign({}, state.update || {}, { error: err.message || String(err) });
       updateAt = Date.now();
+      return false;
     } finally {
       state.busy.delete("update");
       render(true);
@@ -3263,11 +3271,11 @@
       '<section class="card card--flush stats-card">' +
         '<div class="card-head"><h2 class="card-title">По дням</h2>' +
           '<span class="hint">нажмите на строку, чтобы увидеть разбивку</span><span class="spacer"></span>' +
-          '<button class="btn btn--text btn--sm btn--danger" type="button" data-act="stats-clear">Очистить историю</button></div>' +
+          "</div>" +
         '<div class="table-wrap"><table class="stats-table"><thead><tr><th>День</th><th class="num">Всего</th>' +
         '<th class="num">OK</th><th class="num">Отказ</th><th class="num">Обрыв</th><th class="num">Модели</th>' +
         '<th class="num">IP</th><th class="num">Провайдеры</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
-        '<div class="net-foot">Очистка удаляет всю историю, включая текущий день. Вернуть её нельзя.</div>' +
+        '<div class="net-foot">Историю можно очистить во вкладке «Данные».</div>' +
       "</section>" +
       (selectedDay ? statsDayCard(selectedDay) : "");
   }
@@ -3471,7 +3479,7 @@
         '<form id="cleanup-form">' +
           '<div class="cleanup-items mt4">' +
             cleanupItem("stats", "Статистика", "Суточные счётчики запросов по моделям, провайдерам и адресам.") +
-            cleanupItem("logs", "Журнал", "Старые ротации; текущий файл очистка не трогает.") +
+            cleanupItem("logs", "Журнал", "Ротации по возрасту; кнопка «Очистить» удаляет все файлы журнала, включая текущий.") +
             cleanupItem("egress", "Вердикты выходов", "История проверок и вердиктов узлов.") +
           "</div>" +
           '<div class="cleanup-form-actions">' +
@@ -3510,7 +3518,7 @@
   let logSearchTimer = 0;
 
   function viewLogs() {
-    const head = pageHead("Логи", "Журнал демона: жизнь шлюза и запросы в одном потоке. Просмотр и очистка не требуют доступа к серверу.");
+    const head = pageHead("Логи", "Журнал демона: жизнь шлюза и запросы в одном потоке. Просмотр не требует доступа к серверу.");
     const l = state.logs;
     if (!l) {
       return head + '<div class="cols"><div class="c12"><div class="card skeleton"><div class="sk-line sk-card"></div></div></div></div>';
@@ -3518,17 +3526,16 @@
 
     const files = l.files || [];
     const selected = state.logsFile < 0 ? -1 : files.some((f) => f.index === state.logsFile) ? state.logsFile : -1;
-    const busy = state.busy.has("data-clear");
-    const fileOptions = '<option value="all"' + (selected === -1 ? " selected" : "") + ">Все файлы · за всё время</option>" +
-      files.map((f) =>
+    const fileOptions = files.map((f) =>
         '<option value="' + f.index + '"' + (f.index === selected ? " selected" : "") + ">" +
         esc(f.name) + " · " + esc(fmtBytes(f.size)) + (f.current ? " · текущий" : "") + "</option>").join("");
     const levels = [["", "Все"], ["INFO", "INFO"], ["WARN", "WARN"], ["ERROR", "ERROR"], ["RAW", "RAW"]];
     const seg = levels.map(([value, label]) =>
       '<button type="button" data-act="logs-level" data-value="' + value + '" aria-pressed="' + (state.logsLevel === value ? "true" : "false") + '">' +
       label + "</button>").join("");
-    const limitOptions = [50, 100, 200, 500].map((n) =>
-      '<option value="' + n + '"' + (n === state.logsLimit ? " selected" : "") + ">" + n + "</option>").join("");
+    const limitOptions = [50, 100, 200, 500, 0].map((n) =>
+      '<option value="' + n + '"' + (n === state.logsLimit ? " selected" : "") + ">" +
+      (n === 0 ? "Все" : n) + "</option>").join("");
 
     const entries = l.entries || [];
     const rows = entries.map((e) => {
@@ -3553,9 +3560,7 @@
           : "") +
         '<section class="card card--flush" id="log-card">' +
           '<div class="card-head"><div><h2 class="card-title">Журнал шлюза</h2>' +
-            '<div class="hint">Файл, уровень и поиск применяются сразу при вводе; «Все файлы» читает журнал за всё время.</div></div>' +
-            '<div class="head-actions"><button class="btn btn--outlined btn--sm btn--danger" type="button" data-act="data-clear" data-item="logs"' +
-              (busy || !files.length ? " disabled" : "") + ">" + mi("i-trash") + "Очистить журнал</button></div></div>" +
+            '<div class="hint">Файл, уровень и поиск применяются сразу при вводе. «Все» в поле «Строк» показывает файл целиком.</div></div></div>' +
           '<div class="log-toolbar" id="logs-form">' +
             '<label class="field"><span class="label">Файл</span>' +
               '<select class="select select--sm" id="logs-file">' + fileOptions + "</select></label>" +
@@ -4074,26 +4079,13 @@
       render(true);
       return;
     }
-    if (act === "stats-clear") {
-      const ok = await ask("Очистить всю статистику запросов? Это необратимо.", "Очистить");
-      if (!ok) return;
-      state.busy.add("stats");
-      render(true);
-      try {
-        await api("/_control/stats/clear", { method: "POST", body: {} });
-        state.statsDay = "";
-        toast("Статистика очищена");
-        await refreshCurrent(true);
-      } catch (err) {
-        toast(err.message, "err");
-      } finally {
-        state.busy.delete("stats");
-        render(true);
-      }
-      return;
-    }
     if (act === "update-check") {
-      await loadUpdate(true);
+      const ok = await loadUpdate(true);
+      if (ok) {
+        toast(state.update && state.update.available ? "Доступно обновление" : "Обновлений нет");
+      } else {
+        toast((state.update && state.update.error) || "Не удалось проверить обновления", "err");
+      }
       return;
     }
     if (act === "data-clear") {
@@ -4165,12 +4157,12 @@
       return;
     }
     if (event.target.id === "logs-file") {
-      state.logsFile = event.target.value === "all" ? -1 : Number(event.target.value) || 0;
+      state.logsFile = Number(event.target.value) || 0;
       await refreshCurrent(true);
       return;
     }
     if (event.target.id === "logs-limit") {
-      state.logsLimit = Number(event.target.value) || 100;
+      state.logsLimit = Number(event.target.value) || 0;
       await refreshCurrent(true);
       return;
     }

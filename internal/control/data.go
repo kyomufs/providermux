@@ -414,7 +414,7 @@ func readAllLogs(paths []string, level, search string, limit int) ([]state.LogEn
 		}
 		entries = append(entries, page.Entries...)
 	}
-	if len(entries) > limit {
+	if limit > 0 && len(entries) > limit {
 		entries = entries[len(entries)-limit:]
 		truncated = true
 	}
@@ -462,8 +462,8 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 	limit := 200
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be a positive integer"})
+		if err != nil || n < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be zero or a positive integer"})
 			return
 		}
 		limit = n

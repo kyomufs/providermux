@@ -47,6 +47,28 @@ func TestReadLogFiltersLevelSearchAndLimit(t *testing.T) {
 	}
 }
 
+func TestReadLogZeroLimitReadsTheWholeFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	old := "2026-12-16 08:00:00.000 INFO ancient all-time marker\n"
+	filler := "2026-12-16 09:00:02.000 INFO pad pad pad pad\n"
+	// Larger than the normal 4 MiB tail window: "all" must not inherit it.
+	content := old + strings.Repeat(filler, (5<<20)/len(filler))
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := ReadLog(path, "INFO", "ancient all-time marker", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Entries) != 1 || page.Entries[0].Message != "ancient all-time marker" {
+		t.Fatalf("all-time read lost the oldest line: %+v", page.Entries)
+	}
+	if page.Truncated {
+		t.Fatal("zero limit must not report truncation")
+	}
+}
+
 func TestClearLogTruncatesCurrentAndRemovesRotations(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "app.log")
