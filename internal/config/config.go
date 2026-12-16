@@ -256,6 +256,25 @@ func (p RefreshPolicy) Enabled() bool {
 	return p.Enable && p.Interval > 0 && p.Out != ""
 }
 
+// CleanupPolicy is the retention schedule for the data the daemon accumulates.
+//
+// WHY DAYS AND NOT SIZES. The operator's question is "how long do I keep
+// history", not "how many megabytes"; a size cap on a log makes the window
+// depend on traffic, which is exactly the variable nobody wants to reason
+// about. Zero days means keep forever — clearing is then a manual action.
+type CleanupPolicy struct {
+	// Enable runs the janitor on Interval.
+	Enable bool
+	// Interval is how often the janitor looks for expired data.
+	Interval time.Duration
+	// StatsDays is the retention of the daily statistics.
+	StatsDays int
+	// LogsDays is the retention of rotated log generations.
+	LogsDays int
+	// EgressDays is the retention of the exit verdict ledger.
+	EgressDays int
+}
+
 // Config — the fully resolved configuration.
 type Config struct {
 	// --- operating mode ----------------------------------------------------
@@ -334,6 +353,8 @@ type Config struct {
 	Rotation RotationPolicy
 	// Refresh — rebuilding the exit's node list.
 	Refresh RefreshPolicy
+	// Cleanup — how long accumulated data is kept.
+	Cleanup CleanupPolicy
 
 	// --- misc --------------------------------------------------------------
 
@@ -381,6 +402,7 @@ type Snapshot struct {
 	FirstEventTimeout    time.Duration
 	IdleTimeout          time.Duration
 	ReasoningIdleTimeout time.Duration
+	Cleanup              CleanupPolicy
 	Providers            map[string]ProviderConfig
 }
 
@@ -406,8 +428,16 @@ func (c *Config) Snapshot() Snapshot {
 		FirstEventTimeout:    c.FirstEventTimeout.Val,
 		IdleTimeout:          c.IdleTimeout.Val,
 		ReasoningIdleTimeout: c.ReasoningIdleTimeout.Val,
+		Cleanup:              c.Cleanup,
 		Providers:            providers,
 	}
+}
+
+// SetCleanup replaces the retention schedule of a live daemon.
+func (c *Config) SetCleanup(p CleanupPolicy) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Cleanup = p
 }
 
 // Access returns what the token check needs, without copying the whole
@@ -697,6 +727,20 @@ const (
 	// the rotation ever measured them, which turned a 199-node parse into 25
 	// entries. Keep http for deployments that want only full-path nodes.
 	DefaultRefreshCheck = "tcp"
+
+	// DefaultCleanupInterval is how often expired data is looked for. An hour is
+	// frequent enough that a 30-day window never overshoots by a visible amount
+	// and cheap enough that the janitor is invisible in the log.
+	DefaultCleanupInterval = time.Hour
+
+	// DefaultStatsDays preserves the window the gateway had before the schedule
+	// became a setting: thirty days of daily counters.
+	DefaultStatsDays = 30
+
+	// MaxRetentionDays is the ceiling the panel accepts. Ten years is longer than
+	// any deployment's useful history and still catches a unit mix-up such as a
+	// value in seconds.
+	MaxRetentionDays = 3650
 )
 
 // Default returns a configuration with the built-in values.
@@ -727,6 +771,13 @@ func Default() *Config {
 		PingTimeout: egress.DefaultPingTimeout,
 	}
 	c.Refresh = RefreshPolicy{Interval: DefaultRefreshInterval, Command: DefaultRefreshCommand, Check: DefaultRefreshCheck}
+	c.Cleanup = CleanupPolicy{
+		Enable:     true,
+		Interval:   DefaultCleanupInterval,
+		StatsDays:  DefaultStatsDays,
+		LogsDays:   0,
+		EgressDays: 0,
+	}
 	return c
 }
 
@@ -820,6 +871,7 @@ type fileShape struct {
 	Retry                *retryShape               `json:"retry"`
 	Rotation             *rotationShape            `json:"rotation"`
 	Refresh              *refreshShape             `json:"egress_refresh"`
+	Cleanup              *cleanupShape             `json:"cleanup"`
 	Providers            map[string]ProviderConfig `json:"providers"`
 }
 
@@ -853,6 +905,15 @@ type refreshShape struct {
 	Out           *string `json:"out"`
 	Command       *string `json:"command"`
 	Check         *string `json:"check"`
+}
+
+// cleanupShape is the file form of CleanupPolicy.
+type cleanupShape struct {
+	Enable     *bool   `json:"enable"`
+	Interval   *string `json:"interval"`
+	StatsDays  *int    `json:"stats_days"`
+	LogsDays   *int    `json:"logs_days"`
+	EgressDays *int    `json:"egress_days"`
 }
 
 // applyFile layers the file over the built-in values.
@@ -993,6 +1054,29 @@ func (c *Config) applyFile(path string) error {
 				return fmt.Errorf("config: rotation.ping_timeout: %w", err)
 			}
 			c.Rotation.PingTimeout = d
+		}
+	}
+
+	if shape.Cleanup != nil {
+		cl := shape.Cleanup
+		if cl.Enable != nil {
+			c.Cleanup.Enable = *cl.Enable
+		}
+		if cl.Interval != nil {
+			v, err := time.ParseDuration(*cl.Interval)
+			if err != nil {
+				return fmt.Errorf("config: invalid cleanup.interval %q: %w", *cl.Interval, err)
+			}
+			c.Cleanup.Interval = v
+		}
+		if cl.StatsDays != nil {
+			c.Cleanup.StatsDays = *cl.StatsDays
+		}
+		if cl.LogsDays != nil {
+			c.Cleanup.LogsDays = *cl.LogsDays
+		}
+		if cl.EgressDays != nil {
+			c.Cleanup.EgressDays = *cl.EgressDays
 		}
 	}
 
@@ -1298,6 +1382,21 @@ func (c *Config) Validate() error {
 	}
 	if c.Retry.Delay <= 0 {
 		return fmt.Errorf("config: retry.delay must be positive")
+	}
+	if c.Cleanup.Interval <= 0 {
+		return fmt.Errorf("config: cleanup.interval must be positive")
+	}
+	for _, d := range []struct {
+		name string
+		days int
+	}{
+		{"cleanup.stats_days", c.Cleanup.StatsDays},
+		{"cleanup.logs_days", c.Cleanup.LogsDays},
+		{"cleanup.egress_days", c.Cleanup.EgressDays},
+	} {
+		if d.days < 0 || d.days > MaxRetentionDays {
+			return fmt.Errorf("config: %s must be between 0 and %d", d.name, MaxRetentionDays)
+		}
 	}
 	// The observation endpoint is the one part of the address machinery that
 	// lives outside this host, and an endpoint that is not an address fails at

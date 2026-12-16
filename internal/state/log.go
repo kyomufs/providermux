@@ -260,3 +260,173 @@ func LogFiles(path string) []string {
 	}
 	return out
 }
+
+// ClearLog empties the log and removes its rotated generations.
+//
+// The current file is truncated in place (see Truncate): the daemon keeps the
+// descriptor, and unlinking it would leave the writer pointing at a file nobody
+// can read. The generations have no open descriptor, so they are removed.
+func ClearLog(path string) error {
+	if err := Truncate(path); err != nil {
+		return err
+	}
+	for i := 1; i <= keepGenerations; i++ {
+		generation := fmt.Sprintf("%s.%d", path, i)
+		if err := os.Remove(generation); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("state: removing %s: %w", generation, err)
+		}
+	}
+	return nil
+}
+
+// PruneLogs removes rotated generations older than maxAge.
+//
+// The current file is never removed: it belongs to the open logger. Zero means
+// keep everything, and a negative value is treated as zero.
+func PruneLogs(path string, maxAge time.Duration) (int, error) {
+	if maxAge <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for i := 1; i <= keepGenerations; i++ {
+		generation := fmt.Sprintf("%s.%d", path, i)
+		info, err := os.Stat(generation)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return removed, fmt.Errorf("state: inspecting %s: %w", generation, err)
+		}
+		if info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(generation); err != nil && !os.IsNotExist(err) {
+			return removed, fmt.Errorf("state: removing %s: %w", generation, err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
+// LogEntry is one parsed line of the log.
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// LogPage is the result of a filtered read.
+type LogPage struct {
+	Entries []LogEntry `json:"entries"`
+	// Truncated reports that older matching lines exist outside the scan window
+	// or beyond the limit. The viewer says so instead of pretending the page is
+	// the whole file.
+	Truncated bool `json:"truncated"`
+	// Scanned is how many bytes of the file were read.
+	Scanned int64 `json:"scanned"`
+}
+
+// ReadLog returns the newest matching lines of one log file.
+//
+// The file is read from the end, at most maxLogScan bytes, and filtered by an
+// exact level and a case-insensitive substring. Newest matches are kept, then
+// returned oldest first: a log is read downwards, but the page of it must still
+// read like a log.
+func ReadLog(path, level, search string, limit int) (LogPage, error) {
+	const maxLogScan = 4 << 20 // 4 MiB
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	level = strings.ToUpper(strings.TrimSpace(level))
+	search = strings.TrimSpace(search)
+
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return LogPage{}, nil
+		}
+		return LogPage{}, fmt.Errorf("state: reading the log: %w", err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return LogPage{}, err
+	}
+	size := info.Size()
+	start := size - maxLogScan
+	if start < 0 {
+		start = 0
+	}
+	scanned := size - start
+	if scanned == 0 {
+		return LogPage{}, nil
+	}
+	buf := make([]byte, scanned)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return LogPage{}, err
+	}
+
+	text := strings.TrimRight(string(buf), "\n")
+	if text == "" {
+		return LogPage{}, nil
+	}
+	lines := strings.Split(text, "\n")
+	// A window that starts mid-file begins with half a line. Dropping it is the
+	// only honest choice: it cannot be parsed, and it is not the line's fault.
+	if start > 0 && len(lines) > 0 {
+		lines = lines[1:]
+	}
+
+	matched := make([]LogEntry, 0, minInt(limit, len(lines)))
+	for _, line := range lines {
+		entry := ParseLogLine(line)
+		if level != "" && !strings.EqualFold(entry.Level, level) {
+			continue
+		}
+		if search != "" && !strings.Contains(strings.ToLower(line), strings.ToLower(search)) {
+			continue
+		}
+		matched = append(matched, entry)
+	}
+	page := LogPage{Scanned: scanned, Truncated: start > 0}
+	if len(matched) > limit {
+		matched = matched[len(matched)-limit:]
+		page.Truncated = true
+	}
+	page.Entries = matched
+	return page, nil
+}
+
+// ParseLogLine splits "2006-01-02 15:04:05.000 LEVEL message" into its parts.
+//
+// A line that does not carry the prefix is returned whole under the RAW level:
+// the log can contain a fragment after a crash, and hiding it would hide the
+// only evidence of what happened.
+func ParseLogLine(line string) LogEntry {
+	const stampLen = len("2006-01-02 15:04:05.000")
+	if len(line) > stampLen && line[stampLen] == ' ' {
+		if _, err := time.Parse("2006-01-02 15:04:05.000", line[:stampLen]); err == nil {
+			rest := line[stampLen+1:]
+			if space := strings.IndexByte(rest, ' '); space > 0 {
+				return LogEntry{
+					Time:    line[:stampLen],
+					Level:   strings.ToUpper(rest[:space]),
+					Message: rest[space+1:],
+				}
+			}
+		}
+	}
+	return LogEntry{Level: "RAW", Message: line}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

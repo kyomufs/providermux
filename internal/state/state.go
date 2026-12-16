@@ -36,17 +36,19 @@ import (
 // file means.
 const schemaVersion = 2
 
-// The retention window. It is trimmed on write, so "the file is never deleted"
-// does not mean "it grows without bound".
-const retentionDays = 30
+// The built-in retention window. It is trimmed on write, so "the file is never
+// deleted" does not mean "it grows without bound". The deployment can change it
+// through the cleanup schedule; this value is what a store opened without one
+// keeps.
+const defaultRetentionDays = 30
 
 // RetentionDays is the window as the reader of a day selector needs it.
 //
 // Exported because the number is the answer to a question asked OUTSIDE this
 // package: a reader asking for a day the state no longer holds is asking about
 // the retention, and "not kept" without a window is a shrug rather than an
-// answer. It is the same constant the trim uses — one number, one place.
-func RetentionDays() int { return retentionDays }
+// answer. It is the same value the trim uses — one number, one place.
+func RetentionDays() int { return defaultRetentionDays }
 
 // Store is the daemon's state.
 //
@@ -55,6 +57,9 @@ func RetentionDays() int { return retentionDays }
 type Store struct {
 	mu   sync.Mutex
 	path string
+
+	// retentionDays is the window the trim uses. Zero keeps everything.
+	retentionDays int
 
 	// days are the counters by day.
 	days map[string]*DayCounters
@@ -168,7 +173,19 @@ type fileShape struct {
 // the reason goes into the log. Refusing to start because of the counters would
 // be out of proportion — they exist for reference, not for work.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, days: make(map[string]*DayCounters)}
+	return OpenWithRetention(path, defaultRetentionDays)
+}
+
+// OpenWithRetention opens the state with an explicit retention window.
+//
+// Zero keeps every day: the operator chose "forever", and the trim must not
+// second-guess that. A negative value is treated as zero rather than as an
+// accidental "delete everything".
+func OpenWithRetention(path string, days int) (*Store, error) {
+	if days < 0 {
+		days = 0
+	}
+	s := &Store{path: path, retentionDays: days, days: make(map[string]*DayCounters)}
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -200,6 +217,47 @@ func Open(path string) (*Store, error) {
 	s.pruneLocked(time.Now())
 	s.mu.Unlock()
 	return s, nil
+}
+
+// Retention is the current window in days. Zero means everything is kept.
+func (s *Store) Retention() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.retentionDays
+}
+
+// SetRetention changes the window and immediately trims what it now excludes.
+//
+// The trim is saved at once: the operator changed a retention setting, and a
+// file that still holds the excluded days until the next request would make the
+// setting look inert.
+func (s *Store) SetRetention(days int) error {
+	if days < 0 {
+		days = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retentionDays = days
+	s.pruneLocked(time.Now())
+	return s.saveLocked()
+}
+
+// Prune trims the days outside the current window and saves only if something
+// was actually removed. The scheduled janitor calls it; saving an unchanged
+// file every cycle would be pure disk churn.
+func (s *Store) Prune() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := len(s.days)
+	s.pruneLocked(time.Now())
+	removed := before - len(s.days)
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 // RecordSuccess records a successful request.
@@ -452,7 +510,10 @@ func (s *Store) saveLocked() error {
 //
 // Otherwise "the file is never deleted" would mean "it grows without bound".
 func (s *Store) pruneLocked(now time.Time) {
-	cutoff := dayKey(now.AddDate(0, 0, -retentionDays))
+	if s.retentionDays <= 0 {
+		return
+	}
+	cutoff := dayKey(now.AddDate(0, 0, -s.retentionDays))
 	for key := range s.days {
 		if key < cutoff {
 			delete(s.days, key)

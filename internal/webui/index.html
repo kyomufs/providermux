@@ -1326,6 +1326,55 @@
   .w3 { min-width: 3ch; }
   .policy-empty { }
 
+  /* ============================================================== Data and logs */
+
+  .data-list { display: flex; flex-direction: column; }
+  .data-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .data-row:first-child { border-top: 0; padding-top: 2px; }
+  .data-glyph {
+    width: 34px; height: 34px; flex: none;
+    display: grid; place-items: center;
+    border-radius: var(--r-sm);
+    background: var(--surface-2); color: var(--muted);
+  }
+  .data-glyph .i { width: 17px; height: 17px; }
+  .data-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 3px; }
+  .data-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; color: var(--ink); }
+  .data-path { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+  .data-meta { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+  .data-row .btn { flex: none; }
+  .cleanup-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .cleanup-grid .field { min-width: 0; }
+  .cleanup-form-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .card-head .head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+
+  .log-toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  .log-toolbar .field { flex: 1 1 150px; min-width: 0; }
+  .log-toolbar .field--grow { flex: 2 1 220px; }
+  .log-toolbar .field--narrow { flex: 0 1 104px; }
+  .log-toolbar .seg { flex: none; }
+  .log-filterbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+  .log-filterbar .label { margin: 0; }
+  .log-list {
+    display: flex; flex-direction: column;
+    max-height: 68vh; overflow-y: auto; overscroll-behavior: contain;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+  }
+  .log-list:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .log-row {
+    display: grid; grid-template-columns: 122px auto minmax(0, 1fr);
+    gap: 12px; align-items: start;
+    padding: 7px 20px; border-top: 1px solid var(--line);
+  }
+  .log-row:first-child { border-top: 0; }
+  .log-row:hover { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+  .log-time { color: var(--muted); white-space: nowrap; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .log-level { justify-self: start; }
+  .log-msg { min-width: 0; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .log-msg mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding: 0 1px; }
+  .log-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+  .log-foot .spacer { flex: 1 1 auto; }
+
   /* ============================================================== Overlays: drawer, reload, snackbar, dialogs, skeleton */
 
 
@@ -1462,6 +1511,7 @@
     .net-summary .stat:nth-child(-n+2) { border-top: 0; }
     .net-summary .stat.wide { grid-column: 1 / -1; }
     .stat-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cleanup-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
   @media (max-width: 860px) {
@@ -1505,20 +1555,25 @@
       position: fixed;
       left: 0; right: 0; bottom: 0;
       z-index: 30;
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+      display: flex;
+      gap: 0;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
       padding-bottom: env(safe-area-inset-bottom);
       border-top: 1px solid var(--line);
       background: color-mix(in srgb, var(--bg) 88%, transparent);
       -webkit-backdrop-filter: blur(14px) saturate(1.15);
       backdrop-filter: blur(14px) saturate(1.15);
     }
+    .bottom-nav::-webkit-scrollbar { display: none; }
     .bottom-item {
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       gap: 3px;
+      flex: 1 0 58px;
       min-width: 0;
       min-height: 58px;
       padding: 6px 1px;
@@ -1577,6 +1632,20 @@
     .stat-detail-grid { gap: 10px; }
     .dialog-card { padding: 17px; }
     .dialog-actions .btn { flex: 1 1 auto; }
+    .cleanup-grid { grid-template-columns: minmax(0, 1fr); }
+    .data-row { flex-wrap: wrap; }
+    .data-row .btn { flex: 1 1 100%; }
+    .log-toolbar { padding: 12px 16px; }
+    .log-filterbar { padding: 10px 16px; }
+    .log-filterbar .seg { width: 100%; overflow-x: auto; }
+    .log-toolbar .field--narrow { flex: 1 1 96px; }
+    .log-toolbar .seg { width: 100%; }
+    .log-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px 16px; }
+    .log-time { grid-column: 1; grid-row: 1; }
+    .log-level { grid-column: 2; grid-row: 1; }
+    .log-msg { grid-column: 1 / -1; }
+    .log-foot { padding: 10px 16px; }
+    .log-foot .spacer { display: none; }
   }
 
   @media (max-width: 380px) {
@@ -1626,6 +1695,8 @@
       <span class="rail-label">Управление</span>
       <a class="rail-item" href="#/providers" data-route="providers"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-dns"/></svg>Провайдеры</a>
       <a class="rail-item" href="#/network" data-route="network"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-public"/></svg>Сеть</a>
+      <a class="rail-item" href="#/data" data-route="data"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-data_usage"/></svg>Данные</a>
+      <a class="rail-item" href="#/logs" data-route="logs"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-view_list"/></svg>Логи</a>
       <a class="rail-item" href="#/settings" data-route="settings"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-tune"/></svg>Параметры</a>
     </nav>
     <div class="rail-foot" id="rail-meta"></div>
@@ -1675,6 +1746,8 @@
   <a class="bottom-item" href="#/models" data-route="models"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-view_list"/></svg><span>Модели</span></a>
   <a class="bottom-item" href="#/network" data-route="network"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-public"/></svg><span>Сеть</span></a>
   <a class="bottom-item" href="#/stats" data-route="stats"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-gauge"/></svg><span>Статистика</span></a>
+  <a class="bottom-item" href="#/data" data-route="data"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-data_usage"/></svg><span>Данные</span></a>
+  <a class="bottom-item" href="#/logs" data-route="logs"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-view_list"/></svg><span>Логи</span></a>
   <a class="bottom-item" href="#/settings" data-route="settings"><svg class="i" viewBox="0 0 960 960" aria-hidden="true" focusable="false"><use href="#i-tune"/></svg><span>Параметры</span></a>
 </nav>
 
@@ -1731,8 +1804,8 @@
   const POLL_MS = 5000;
   const LS_POLL = "pmux_poll_ms";
   const POLL_CHOICES = [[0, "выключено"], [2000, "2 с"], [5000, "5 с"], [10000, "10 с"], [30000, "30 с"], [60000, "1 мин"]];
-  const ROUTES = ["overview", "providers", "models", "network", "stats", "settings"];
-  const ROUTE_NAMES = { overview: "Обзор", providers: "Провайдеры", models: "Модели", network: "Сеть", stats: "Статистика", settings: "Параметры" };
+  const ROUTES = ["overview", "providers", "models", "network", "stats", "data", "logs", "settings"];
+  const ROUTE_NAMES = { overview: "Обзор", providers: "Провайдеры", models: "Модели", network: "Сеть", stats: "Статистика", data: "Данные", logs: "Логи", settings: "Параметры" };
   const THEMES = ["auto", "light", "dark"];
   const THEME_ICON = { auto: "i-auto", light: "i-sun", dark: "i-moon" };
 
@@ -1764,6 +1837,13 @@
     route: "overview",
     status: null,
     stats: null,
+    data: null,
+    logs: null,
+    logsFile: 0,
+    logsLevel: "",
+    logsQuery: "",
+    logsLimit: 100,
+    cleanupDraft: null,
     options: null,
     models: null,
     keys: null,
@@ -1908,6 +1988,13 @@
     keys: () => api("/_control/keys"),
     quota: () => api("/_control/antigravity/quota"),
     exit: () => api("/_control/exit"),
+    data: () => api("/_control/data"),
+    logs: () => api("/_control/logs?" + new URLSearchParams({
+      file: String(state.logsFile),
+      level: state.logsLevel,
+      q: state.logsQuery,
+      limit: String(state.logsLimit),
+    }).toString()),
     subs: () => {
       // A deployment without a store answers 501 on every poll, and the browser
       // logs each one. After the first answer the panel stops asking.
@@ -1928,6 +2015,8 @@
     models: ["models", "status"],
     network: ["exit", "status", "subs", "options"],
     stats: ["stats", "status"],
+    data: ["data"],
+    logs: ["logs"],
     settings: ["options", "status", "exit"],
   };
 
@@ -1992,6 +2081,12 @@
       state.nodeSort,
       state.statsDay,
       state.stats && state.stats.days && state.stats.days.length,
+      state.data && JSON.stringify(state.data),
+      state.logs && JSON.stringify([state.logs.selected, state.logs.entries, state.logs.truncated]),
+      state.logsFile,
+      state.logsLevel,
+      state.logsQuery,
+      state.logsLimit,
       state.probes && JSON.stringify(state.probes),
       state.subs && JSON.stringify([state.subs.store, state.subs.dedupe, state.subs.items]),
       state.subDraft && JSON.stringify(state.subDraft),
@@ -3198,12 +3293,216 @@
       "</div>";
   }
 
+  // ---------------------------------------------------------------- view: data
+
+  const DATA_META = {
+    stats: {
+      title: "Статистика",
+      glyph: "i-gauge",
+      desc: "Суточные счётчики запросов: модели, провайдеры и адреса выхода.",
+      confirm: "Очистить накопленную статистику? Суточные счётчики будут обнулены без возможности восстановления.",
+    },
+    logs: {
+      title: "Журнал",
+      glyph: "i-models",
+      desc: "Текущий файл и три предыдущие ротации.",
+      confirm: "Очистить журнал? Текущий файл будет обрезан, ротации удалены.",
+    },
+    egress: {
+      title: "Вердикты выходов",
+      glyph: "i-shield",
+      desc: "Проверенные, мёртвые и сожжённые узлы.",
+      confirm: "Очистить вердикты выходов? Все узлы вернутся в пул без истории проверок.",
+    },
+  };
+
+  function fmtBytes(n) {
+    let value = Math.max(0, Number(n) || 0);
+    if (value < 1024) return fmt(Math.round(value)) + " Б";
+    const units = ["КБ", "МБ", "ГБ"];
+    let unit = -1;
+    do { value /= 1024; unit++; } while (value >= 1024 && unit < units.length - 1);
+    return value.toFixed(value >= 10 ? 1 : 2).replace(".", ",") + " " + units[unit];
+  }
+
+  function dataHasContent(item) {
+    if (item.id === "logs") return item.files > 0 && item.bytes > 0;
+    return item.records > 0;
+  }
+
+  function dataCountLabel(item) {
+    if (item.id === "stats") return fmt(item.records) + " " + plural(item.records, "день", "дня", "дней");
+    if (item.id === "logs") return fmt(item.files) + " " + plural(item.files, "файл", "файла", "файлов");
+    return fmt(item.records) + " " + plural(item.records, "запись", "записи", "записей");
+  }
+
+  function viewData() {
+    const head = pageHead("Данные", "Что шлюз накопил на диске, как быстро это чистить и чем очистить прямо сейчас.");
+    const d = state.data;
+    if (!d) {
+      return head + '<div class="cols"><div class="c12"><div class="card skeleton"><div class="sk-line sk-card"></div></div></div></div>';
+    }
+
+    const busyClear = state.busy.has("data-clear");
+    const busySave = state.busy.has("cleanup");
+    const rows = (d.items || []).map((item) => {
+      const meta = DATA_META[item.id] || { title: item.id, glyph: "i-info", desc: "" };
+      const has = dataHasContent(item);
+      return '<div class="data-row">' +
+        '<span class="data-glyph">' + mi(meta.glyph) + "</span>" +
+        '<div class="data-main">' +
+          '<div class="data-name">' + esc(meta.title) +
+            (has ? "" : ' <span class="pill pill--sm pill--idle">пусто</span>') + "</div>" +
+          '<div class="hint">' + esc(meta.desc) + "</div>" +
+          '<div class="data-path">' + esc(item.path || "—") + "</div>" +
+          '<div class="data-meta">' + esc(dataCountLabel(item)) + " · " + esc(fmtBytes(item.bytes)) + "</div>" +
+        "</div>" +
+        '<button class="btn btn--outlined btn--sm btn--danger" type="button" data-act="data-clear" data-item="' + esc(item.id) + '"' +
+          (busyClear || !has || !item.clearable ? " disabled" : "") + ">" + mi("i-trash") + "Очистить</button>" +
+      "</div>";
+    }).join("");
+
+    const cleanup = d.cleanup || {};
+    const draft = state.cleanupDraft || {};
+    const dv = (key, fallback) => (key in draft ? draft[key] : fallback);
+
+    return head +
+      '<div class="cols">' +
+        '<div class="c12"><section class="card"><div class="card-head"><div>' +
+          '<h2 class="card-title">Хранилище</h2>' +
+          '<div class="hint">Очистка удаляет данные безвозвратно и не трогает настройки, ключи и подписки.</div>' +
+        "</div></div>" +
+        '<div class="data-list">' + (rows || '<div class="hint">Нет данных.</div>') + "</div></section></div>" +
+        '<div class="c12"><section class="card" id="cleanup-card"><div class="card-head"><div>' +
+          '<h2 class="card-title">Расписание очистки</h2>' +
+          '<div class="hint">Раз в интервал шлюз удаляет данные старше указанного срока. 0 дней — хранить бессрочно.</div>' +
+        "</div></div>" +
+        '<form id="cleanup-form">' +
+          '<label class="check"><input type="checkbox" name="enable" data-cleanup="enable"' + (dv("enable", true) ? " checked" : "") +
+            "><span>Удалять устаревшие данные автоматически</span></label>" +
+          '<div class="cleanup-grid mt4">' +
+            '<label class="field"><span class="label">Интервал проверки</span>' +
+              '<input class="input input--mono" name="interval" data-cleanup="interval" autocomplete="off" spellcheck="false" value="' +
+              esc(dv("interval", "1h0m0s")) + '" placeholder="1h">' +
+              '<span class="hint">Формат Go: 30m, 1h, 24h.</span></label>' +
+            '<label class="field"><span class="label">Статистика, дней</span>' +
+              '<input class="input input--mono" name="stats_days" data-cleanup="stats_days" type="number" min="0" max="3650" step="1" value="' +
+              esc(dv("stats_days", 30)) + '"><span class="hint">0 — хранить всю историю.</span></label>' +
+            '<label class="field"><span class="label">Журнал, дней</span>' +
+              '<input class="input input--mono" name="logs_days" data-cleanup="logs_days" type="number" min="0" max="3650" step="1" value="' +
+              esc(dv("logs_days", 0)) + '"><span class="hint">Удаляет старые ротации; текущий файл не трогает.</span></label>' +
+            '<label class="field"><span class="label">Вердикты выходов, дней</span>' +
+              '<input class="input input--mono" name="egress_days" data-cleanup="egress_days" type="number" min="0" max="3650" step="1" value="' +
+              esc(dv("egress_days", 0)) + '"><span class="hint">0 — хранить всю историю.</span></label>' +
+          "</div>" +
+          '<div class="cleanup-form-actions">' +
+            '<span class="hint">Статистика подрезается сразу после сохранения, остальное — по расписанию.</span>' +
+            '<button class="btn btn--filled btn--sm" type="submit"' + (busySave ? " disabled" : "") + ">" + mi("i-check") + "Сохранить расписание</button>" +
+          "</div>" +
+        "</form></section></div>" +
+      "</div>";
+  }
+
+  // ---------------------------------------------------------------- view: logs
+
+  function logTimeLabel(raw) {
+    const s = String(raw || "");
+    const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/.exec(s);
+    return m ? m[3] + "." + m[2] + " " + m[4] : (s || "—");
+  }
+
+  function highlightLog(text, query) {
+    const raw = String(text ?? "");
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return esc(raw);
+    const lower = raw.toLowerCase();
+    let out = "";
+    let pos = 0;
+    for (;;) {
+      const at = lower.indexOf(needle, pos);
+      if (at < 0) break;
+      out += esc(raw.slice(pos, at)) + "<mark>" + esc(raw.slice(at, at + needle.length)) + "</mark>";
+      pos = at + needle.length;
+    }
+    return out + esc(raw.slice(pos));
+  }
+
+  const LOG_LEVEL_PILL = { INFO: "pill--accent", WARN: "pill--warn", ERROR: "pill--err", DEBUG: "pill--idle", RAW: "pill--idle" };
+  let logSearchTimer = 0;
+
+  function viewLogs() {
+    const head = pageHead("Логи", "Журнал демона: жизнь шлюза и запросы в одном потоке. Просмотр и очистка не требуют доступа к серверу.");
+    const l = state.logs;
+    if (!l) {
+      return head + '<div class="cols"><div class="c12"><div class="card skeleton"><div class="sk-line sk-card"></div></div></div></div>';
+    }
+
+    const files = l.files || [];
+    const selected = files.some((f) => f.index === state.logsFile) ? state.logsFile : 0;
+    const busy = state.busy.has("data-clear");
+    const fileOptions = files.map((f) =>
+      '<option value="' + f.index + '"' + (f.index === selected ? " selected" : "") + ">" +
+      esc(f.name) + " · " + esc(fmtBytes(f.size)) + (f.current ? " · текущий" : "") + "</option>").join("");
+    const levels = [["", "Все"], ["INFO", "INFO"], ["WARN", "WARN"], ["ERROR", "ERROR"], ["RAW", "RAW"]];
+    const seg = levels.map(([value, label]) =>
+      '<button type="button" data-act="logs-level" data-value="' + value + '" aria-pressed="' + (state.logsLevel === value ? "true" : "false") + '">' +
+      label + "</button>").join("");
+    const limitOptions = [50, 100, 200, 500].map((n) =>
+      '<option value="' + n + '"' + (n === state.logsLimit ? " selected" : "") + ">" + n + "</option>").join("");
+
+    const entries = l.entries || [];
+    const rows = entries.map((e) => {
+      const level = String(e.level || "RAW").toUpperCase();
+      return '<div class="log-row">' +
+        '<span class="log-time" title="' + esc(e.time || "") + '">' + esc(logTimeLabel(e.time)) + "</span>" +
+        '<span class="pill pill--sm mono log-level ' + (LOG_LEVEL_PILL[level] || "pill--idle") + '">' + esc(level) + "</span>" +
+        '<span class="log-msg">' + highlightLog(e.message, state.logsQuery) + "</span>" +
+      "</div>";
+    }).join("");
+
+    const filtered = !!(state.logsQuery || state.logsLevel);
+    const empty = '<div class="empty">' + mi("i-info") + "<div><b>" +
+      (filtered ? "Ничего не найдено" : "Журнал пуст") + "</b>" +
+      '<span class="hint">' + (filtered ? "Измените уровень или строку поиска." : "Демон ещё не записал ни одной строки.") + "</span></div></div>";
+
+    return head +
+      '<div class="stack">' +
+        (l.truncated
+          ? '<div class="notice notice--info">' + mi("i-info") +
+            "<div><b>Показаны не все строки</b><div>Найдено больше, чем помещается в окно просмотра. Сузьте фильтр или выберите другой файл.</div></div></div>"
+          : "") +
+        '<section class="card card--flush" id="log-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Журнал шлюза</h2>' +
+            '<div class="hint">Файл, уровень и поиск применяются при вводе; обновление панели сохраняет фильтр.</div></div>' +
+            '<div class="head-actions"><button class="btn btn--outlined btn--sm btn--danger" type="button" data-act="data-clear" data-item="logs"' +
+              (busy || !files.length ? " disabled" : "") + ">" + mi("i-trash") + "Очистить журнал</button></div></div>" +
+          '<form class="log-toolbar" id="logs-form">' +
+            '<label class="field"><span class="label">Файл</span>' +
+              '<select class="select select--sm" id="logs-file">' + fileOptions + "</select></label>" +
+            '<label class="field field--grow"><span class="label">Поиск</span>' +
+              '<input class="input input--mono input--sm" id="logs-search" type="search" autocomplete="off" spellcheck="false" placeholder="строка в сообщении" value="' +
+              esc(state.logsQuery) + '"></label>' +
+            '<label class="field field--narrow"><span class="label">Строк</span>' +
+              '<select class="select select--sm" id="logs-limit">' + limitOptions + "</select></label>" +
+            '<button class="btn btn--outlined btn--sm" type="submit">' + mi("i-search") + "Найти</button>" +
+          "</form>" +
+          '<div class="log-filterbar"><span class="label">Уровень</span>' +
+            '<div class="seg seg--sm" role="group" aria-label="Уровень записи">' + seg + "</div></div>" +
+          (entries.length ? '<div class="log-list" tabindex="0" aria-label="Строки журнала">' + rows + "</div>" : empty) +
+          '<div class="log-foot"><span>Показано строк: ' + fmt(entries.length) + "</span><span class=\"spacer\"></span>" +
+            "<span>Прочитано: " + esc(fmtBytes(l.scanned || 0)) + "</span></div>" +
+        "</section>" +
+      "</div>";
+  }
+
   const VIEWS = {
     overview: viewOverview,
     providers: viewProviders,
     models: viewModels,
     network: viewNetwork,
     stats: viewStats,
+    data: viewData,
+    logs: viewLogs,
     settings: viewSettings,
   };
 
@@ -3714,6 +4013,35 @@
       }
       return;
     }
+    if (act === "data-clear") {
+      const item = el.dataset.item || "";
+      const meta = DATA_META[item];
+      if (!meta) return;
+      const ok = await ask(meta.confirm, "Очистить");
+      if (!ok) return;
+      state.busy.add("data-clear");
+      render(true);
+      try {
+        await api("/_control/data/clear", { body: { item } });
+        toast(item === "stats" ? "Статистика очищена" : item === "logs" ? "Журнал очищен" : "Вердикты выходов очищены");
+        settled($(".data-list") || $("#log-card"));
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("data-clear");
+        render(true);
+      }
+      return;
+    }
+    if (act === "logs-level") {
+      const level = el.dataset.value || "";
+      if (state.logsLevel === level) return;
+      state.logsLevel = level;
+      render(true);
+      await refreshCurrent(false);
+      return;
+    }
     if (act === "filter-provider") {
       state.providerFilter = el.dataset.provider;
       render(true);
@@ -3747,6 +4075,29 @@
   }
 
   document.addEventListener("change", async (event) => {
+    const cleanupField = event.target.closest("[data-cleanup]");
+    if (cleanupField) {
+      state.cleanupDraft = Object.assign({}, state.cleanupDraft || {});
+      state.cleanupDraft[cleanupField.dataset.cleanup] = cleanupField.type === "checkbox" ? cleanupField.checked : cleanupField.value;
+      return;
+    }
+    if (event.target.id === "logs-file") {
+      state.logsFile = Number(event.target.value) || 0;
+      await refreshCurrent(true);
+      return;
+    }
+    if (event.target.id === "logs-limit") {
+      state.logsLimit = Number(event.target.value) || 100;
+      await refreshCurrent(true);
+      return;
+    }
+    if (event.target.id === "logs-search") {
+      const value = event.target.value || "";
+      if (value === state.logsQuery) return;
+      state.logsQuery = value;
+      await refreshCurrent(true);
+      return;
+    }
     const sort = event.target.closest("#node-sort");
     if (sort) {
       state.nodeSort = sort.value;
@@ -3781,6 +4132,19 @@
   });
 
   document.addEventListener("input", (event) => {
+    if (event.target.dataset && event.target.dataset.cleanup) {
+      state.cleanupDraft = Object.assign({}, state.cleanupDraft || {});
+      state.cleanupDraft[event.target.dataset.cleanup] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+      return;
+    }
+    if (event.target.id === "logs-search") {
+      state.logsQuery = event.target.value || "";
+      window.clearTimeout(logSearchTimer);
+      logSearchTimer = window.setTimeout(() => {
+        if (state.route === "logs") refreshCurrent(true);
+      }, 300);
+      return;
+    }
     if (event.target.id === "node-search") {
       state.nodeQuery = event.target.value;
       render(true);
@@ -3946,6 +4310,58 @@
       $("#token-dialog").close();
       toast(value ? "Токен сохранён" : "Токен удалён");
       await refreshCurrent(true);
+      return;
+    }
+
+    if (form.matches("#logs-form")) {
+      event.preventDefault();
+      window.clearTimeout(logSearchTimer);
+      state.logsQuery = ($("#logs-search") && $("#logs-search").value) || "";
+      state.logsLimit = Number(($("#logs-limit") && $("#logs-limit").value) || state.logsLimit) || 100;
+      state.logsFile = Number(($("#logs-file") && $("#logs-file").value) || state.logsFile) || 0;
+      await refreshCurrent(true);
+      return;
+    }
+
+    if (form.matches("#cleanup-form")) {
+      event.preventDefault();
+      const enable = !!form.querySelector('[name="enable"]').checked;
+      const interval = (form.querySelector('[name="interval"]').value || "").trim();
+      const readDays = (name) => {
+        const input = form.querySelector('[name="' + name + '"]');
+        const value = Number(input.value);
+        if (!Number.isInteger(value) || value < 0 || value > 3650) {
+          input.focus();
+          toast("Дни хранения — целое число от 0 до 3650", "err");
+          return null;
+        }
+        return value;
+      };
+      if (!interval) {
+        form.querySelector('[name="interval"]').focus();
+        toast("Укажите интервал проверки, например 1h", "err");
+        return;
+      }
+      const statsDays = readDays("stats_days");
+      if (statsDays === null) return;
+      const logsDays = readDays("logs_days");
+      if (logsDays === null) return;
+      const egressDays = readDays("egress_days");
+      if (egressDays === null) return;
+      const payload = { enable, interval, stats_days: statsDays, logs_days: logsDays, egress_days: egressDays };
+      state.busy.add("cleanup");
+      render(true);
+      try {
+        await api("/_control/data/cleanup", { method: "PUT", body: payload });
+        state.cleanupDraft = null;
+        toast("Расписание очистки сохранено");
+        await refreshCurrent(true);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        state.busy.delete("cleanup");
+        render(true);
+      }
     }
   });
 

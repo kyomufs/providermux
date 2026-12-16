@@ -382,6 +382,40 @@ The probe budget is ten seconds for the whole request: a list of hundreds of
 nodes is measured until the budget ends and the rest is reported as not
 measured.
 
+### Data and logs
+
+The **Data** tab shows what the daemon keeps on disk (`state.json`, the current
+log and its rotations, egress verdicts) and clears one item at a time. The
+cleanup schedule is stored in the configuration under `cleanup`:
+
+```json
+{
+  "cleanup": {
+    "enable": true,
+    "interval": "1h",
+    "stats_days": 30,
+    "logs_days": 0,
+    "egress_days": 0
+  }
+}
+```
+
+`0` days keeps an item forever. Saving `stats_days` trims the statistics
+immediately; rotated logs and egress verdicts are trimmed by the janitor on the
+configured interval. `logs_days` never touches the current log file.
+
+The **Logs** tab reads the current file and up to three rotated generations: it
+filters by level, searches messages, chooses how many recent matches to return,
+and clears the log. Reading the end of a large file is bounded; the panel says
+when more lines matched than fit in the window.
+
+| Route | Method | What it does |
+|---|---|---|
+| `/_control/data` | GET | storage items with sizes and record counts, plus the cleanup schedule |
+| `/_control/data/clear` | POST | `{"item": "stats" \| "logs" \| "egress"}` clears one item |
+| `/_control/data/cleanup` | PUT | partial or full cleanup schedule; returns the stored schedule |
+| `/_control/logs` | GET | `?file=0&level=INFO&q=text&limit=100` reads the selected log file |
+
 ### Providers
 
 ```json

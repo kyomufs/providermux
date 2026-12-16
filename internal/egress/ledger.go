@@ -187,6 +187,42 @@ func (l *Ledger) Reset(names []string) error {
 	return l.persistLocked()
 }
 
+// Prune drops records older than maxAge and reports how many were removed.
+//
+// A record without a timestamp predates the field; it is kept, because there is
+// no evidence it is expired. Zero maxAge keeps everything.
+func (l *Ledger) Prune(now time.Time, maxAge time.Duration) (int, error) {
+	if l == nil || maxAge <= 0 {
+		return 0, nil
+	}
+	cutoff := now.Add(-maxAge)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	removed := 0
+	for name, rec := range l.nodes {
+		if !rec.Updated.IsZero() && rec.Updated.Before(cutoff) {
+			delete(l.nodes, name)
+			removed++
+		}
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := l.persistLocked(); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+// Path returns the file the ledger persists to, or an empty string for an
+// in-memory ledger.
+func (l *Ledger) Path() string {
+	if l == nil {
+		return ""
+	}
+	return l.path
+}
+
 // Counts returns the number of records by state, for status summaries.
 func (l *Ledger) Counts() map[string]int {
 	out := map[string]int{NodeOK: 0, NodeFailed: 0, NodeBurned: 0}

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"providermux/internal/config"
+	"providermux/internal/egress"
 	"providermux/internal/gateway"
 	"providermux/internal/provider"
 	"providermux/internal/state"
@@ -71,6 +72,10 @@ type Handler struct {
 	// the routes are then not registered.
 	Exit ExitControl
 
+	// Ledger — the exit verdicts. nil means the deployment does not track an
+	// egress ledger, and the data page then has no ledger item to clear.
+	Ledger *egress.Ledger
+
 	// Subscriptions — the list the exit is built from. nil means the deployment
 	// does not keep one, and its routes answer 501 instead of pretending.
 	Subscriptions *subscriptions.Store
@@ -104,6 +109,14 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		h.handleStats(w, r)
 	case "stats/clear":
 		h.handleStatsClear(w, r)
+	case "data":
+		h.handleData(w, r)
+	case "data/clear":
+		h.handleDataClear(w, r)
+	case "data/cleanup":
+		h.handleDataCleanup(w, r)
+	case "logs":
+		h.handleLogs(w, r)
 	case "models":
 		h.handleModels(w, r)
 	case "keys":

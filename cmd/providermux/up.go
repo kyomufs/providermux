@@ -51,6 +51,8 @@ type daemon struct {
 	// rotate asks the proxy controller for another exit address. nil means the
 	// deployment cannot change its exit.
 	rotate func(ctx context.Context) (string, error)
+	// ledger is the exit verdict store. nil when the deployment has no rotation.
+	ledger *egress.Ledger
 	// prime chooses the first live node at startup. nil means the deployment
 	// has no controller.
 	prime func(ctx context.Context) (string, error)
@@ -93,7 +95,7 @@ func build(cfg *config.Config) (*daemon, error) {
 	d.log = logger
 
 	// The state.
-	st, err := state.Open(cfg.Paths.StateFile)
+	st, err := state.OpenWithRetention(cfg.Paths.StateFile, cfg.Cleanup.StatsDays)
 	if err != nil {
 		// A corrupted file does not block the start: the counters are for
 		// reference only.
@@ -184,6 +186,7 @@ func build(cfg *config.Config) (*daemon, error) {
 		if err != nil {
 			return nil, err
 		}
+		d.ledger = ledger
 		rot, err := egress.NewRotator(egress.RotatorConfig{
 			Controller: cfg.Rotation.Controller,
 			Group:      cfg.Rotation.Group,
@@ -357,6 +360,7 @@ func (d *daemon) buildHandler() http.Handler {
 		Config:        d.cfg,
 		Transports:    transportIDs(),
 		Exit:          d.exitControl(),
+		Ledger:        d.ledger,
 		Subscriptions: d.subscriptions,
 		Egress:        d.egress,
 		StartTime:     time.Now(),
@@ -461,6 +465,11 @@ func (d *daemon) serve(ctx context.Context) error {
 		d.exit.Refresher.Start(ctx)
 	}
 
+	// The janitor removes what the retention schedule no longer keeps. It runs
+	// for the lifetime of the daemon and re-reads the schedule every cycle, so
+	// a change made in the panel takes effect without a restart.
+	go d.runCleanup(ctx)
+
 	// The catalog refresh starts before the listener too, and for the same
 	// reason: reads come out of memory, so a catalog that is still empty would
 	// answer 404 to every request until the first poll. Start waits for that
@@ -530,6 +539,62 @@ func (d *daemon) serve(ctx context.Context) error {
 			return nil
 		}
 		return err
+	}
+}
+
+// runCleanup is the retention janitor. The schedule is read on every 30-second
+// wake-up rather than latched at start: the panel can change it live, and a
+// latched interval would keep the old cadence until restart. Thirty seconds is
+// the granularity of the schedule's reaction, not of the retention itself.
+func (d *daemon) runCleanup(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	var last time.Time
+	for {
+		p := d.cfg.Snapshot().Cleanup
+		now := time.Now()
+		if p.Enable && p.Interval > 0 && (last.IsZero() || now.Sub(last) >= p.Interval) {
+			d.cleanupOnce(now, p)
+			last = now
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *daemon) cleanupOnce(now time.Time, p config.CleanupPolicy) {
+	removedStats, removedLogs, removedEgress := 0, 0, 0
+	if d.state != nil {
+		n, err := d.state.Prune()
+		if err != nil && d.log != nil {
+			d.log.Warn("cleanup: statistics: %v", err)
+		}
+		removedStats = n
+	}
+	logPath := d.cfg.Paths.LogFile
+	if d.log != nil && d.log.Path() != "" {
+		logPath = d.log.Path()
+	}
+	if logPath != "" && p.LogsDays > 0 {
+		n, err := state.PruneLogs(logPath, time.Duration(p.LogsDays)*24*time.Hour)
+		if err != nil && d.log != nil {
+			d.log.Warn("cleanup: logs: %v", err)
+		}
+		removedLogs = n
+	}
+	if d.ledger != nil && p.EgressDays > 0 {
+		n, err := d.ledger.Prune(now, time.Duration(p.EgressDays)*24*time.Hour)
+		if err != nil && d.log != nil {
+			d.log.Warn("cleanup: egress ledger: %v", err)
+		}
+		removedEgress = n
+	}
+	if (removedStats+removedLogs+removedEgress) > 0 && d.log != nil {
+		d.log.Info("cleanup: removed %d stats days, %d log generations, %d exit records",
+			removedStats, removedLogs, removedEgress)
 	}
 }
 
